@@ -7,6 +7,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, date as date_cls
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 import requests
@@ -28,6 +29,12 @@ SLEEP_BETWEEN_PAGES = float(os.environ.get("SLEEP_BETWEEN_PAGES", "0.4"))
 RECENT_BUSINESS_DAYS_TO_ENSURE = int(
     os.environ.get("RECENT_BUSINESS_DAYS_TO_ENSURE", "5")
 )
+
+# Compact file consumed by the web app (/trades). It must use the same
+# lookback window as TRADES_LOOKBACK_DAYS in services/app_service.py.
+TRADES_RECENT_FILENAME = os.environ.get("TRADES_RECENT_FILENAME", "trades-recent.json")
+TRADES_RECENT_LOOKBACK_DAYS = int(os.environ.get("TRADES_RECENT_LOOKBACK_DAYS", "10"))
+TRADES_RECENT_FORMAT = "trades-recent-v1"
 
 BASE_URL = (
     "https://arquivos.b3.com.br/bdi/table/"
@@ -60,6 +67,10 @@ def daily_json_blob_name(date_str: str) -> str:
 
 def historico_blob_name() -> str:
     return f"{GCS_PREFIX.rstrip('/')}/historico-trades.json"
+
+
+def trades_recent_blob_name() -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/{TRADES_RECENT_FILENAME}"
 
 
 def log(msg: str) -> None:
@@ -453,6 +464,7 @@ def rebuild_historico_from_daily_csvs(
     client: storage.Client,
     bucket_name: str,
     historico_name: str,
+    recent_name: str | None = None,
 ) -> None:
     """
     Recria apenas o JSON principal:
@@ -529,6 +541,225 @@ def rebuild_historico_from_daily_csvs(
         f"Historical rebuild DONE: {total_rows_added} total row(s), "
         f"{len(historico)} date bucket(s), {elapsed_all:.1f}s"
     )
+
+    if recent_name:
+        t0 = time.time()
+        recent = build_trades_recent_index(historico)
+        recent_bytes = json.dumps(recent, **compact_kwargs).encode("utf-8")
+        upload_bytes(
+            client=client,
+            bucket_name=bucket_name,
+            blob_name=recent_name,
+            data=recent_bytes,
+            content_type="application/json",
+        )
+        log(
+            f"Recent trades index DONE: {len(recent['codes'])} ticker(s), "
+            f"{recent['rows_kept']} row(s), "
+            f"{len(recent_bytes) / 1024 / 1024:.1f} MB, {time.time() - t0:.1f}s"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Compact recent-trades index for the web app
+# ---------------------------------------------------------------------------
+# The parsing helpers below are exact copies of parse_number / parse_int /
+# parse_iso_date / normalize_trade_record in services/app_service.py.
+# tests/test_trades_recent.py checks that both produce identical /trades output.
+# If you change one side, change the other.
+
+def _app_parse_number(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    s = str(value).strip()
+    if s == "":
+        return None
+
+    s = s.replace("R$", "").replace("%", "").replace(" ", "")
+
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    else:
+        s = s.replace(",", "")
+
+    try:
+        return float(s)
+    except Exception:
+        return None
+
+
+def _app_parse_int(value):
+    num = _app_parse_number(value)
+    if num is None:
+        return None
+    try:
+        return int(round(num))
+    except Exception:
+        return None
+
+
+def _app_parse_iso_date(value):
+    if value is None:
+        return None
+
+    if isinstance(value, date_cls):
+        return value.isoformat()
+
+    return _app_parse_iso_date_str(str(value))
+
+
+@lru_cache(maxsize=8192)
+def _app_parse_iso_date_str(value: str):
+    # Cached: the historico repeats the same few hundred date strings millions of times.
+    s = value.strip()
+    if not s:
+        return None
+
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        return s[:10]
+
+    s = s.split("T")[0].split(" ")[0]
+    s = s.replace("/", "-")
+
+    for fmt in ("%Y-%m-%d", "%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y", "%d-%m-%y"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt.date().isoformat()
+        except Exception:
+            pass
+
+    return None
+
+
+def _app_trade_date(record: dict, fallback_date=None):
+    return (
+        _app_parse_iso_date(record.get("Data negócio"))
+        or _app_parse_iso_date(record.get("Data negócio__2"))
+        or _app_parse_iso_date(record.get("Data Negócio"))
+        or _app_parse_iso_date(record.get("tradeDate"))
+        or _app_parse_iso_date(record.get("Data negociação"))
+        or _app_parse_iso_date(fallback_date)
+    )
+
+
+def _app_trade_row(record: dict, trade_date: str) -> list:
+    """Row as [date, quantity, price, rate, financial_volume, isin, cod_identificador]."""
+    quantity = _app_parse_int(record.get("Quantidade negociada"))
+    price = _app_parse_number(record.get("Preço negócio"))
+    rate = _app_parse_number(record.get("Taxa negócio"))
+    financial_volume = _app_parse_number(record.get("Volume financeiro (R$)"))
+
+    if financial_volume is None and quantity is not None and price is not None:
+        financial_volume = quantity * price
+
+    isin = record.get("Código ISIN")
+    cod_identificador = record.get("Cód. identificador do negócio")
+
+    return [
+        trade_date,
+        quantity,
+        price,
+        rate,
+        financial_volume,
+        (isin or "").strip() if isinstance(isin, str) else isin,
+        (cod_identificador or "").strip()
+        if isinstance(cod_identificador, str)
+        else cod_identificador,
+    ]
+
+
+def _has_identifier(cod_identificador) -> bool:
+    cod_id_str = str(cod_identificador).strip() if cod_identificador is not None else ""
+    return bool(cod_id_str) and cod_id_str != "-"
+
+
+def build_trades_recent_index(
+    historico: dict[str, list[dict]],
+    lookback_days: int = TRADES_RECENT_LOOKBACK_DAYS,
+) -> dict:
+    """
+    Builds, per ticker ("Código IF"), what the web app's /trades needs:
+      - "l": latest trade date of the ticker (any row with a valid date)
+      - "r": rows inside [l - (lookback_days - 1), l] that have a valid
+             "Cód. identificador do negócio"
+
+    For an issuer query the app uses the max "l" among the tickers; that window
+    is always contained in each ticker's own window, so this index is enough to
+    reproduce exactly what the app computed from the full historico.
+    """
+    latest_by_code: dict[str, str] = {}
+
+    for date_key, day_rows in historico.items():
+        if not isinstance(day_rows, list):
+            continue
+        for record in day_rows:
+            if not isinstance(record, dict):
+                continue
+            code = (record.get("Código IF") or "").strip().upper()
+            if not code:
+                continue
+            trade_date = _app_trade_date(record, fallback_date=date_key)
+            if not trade_date:
+                continue
+            current = latest_by_code.get(code)
+            if current is None or trade_date > current:
+                latest_by_code[code] = trade_date
+
+    min_date_by_code = {
+        code: (date_cls.fromisoformat(latest) - timedelta(days=lookback_days - 1)).isoformat()
+        for code, latest in latest_by_code.items()
+    }
+
+    rows_by_code: dict[str, list[list]] = {code: [] for code in latest_by_code}
+    kept = 0
+
+    for date_key, day_rows in historico.items():
+        if not isinstance(day_rows, list):
+            continue
+        for record in day_rows:
+            if not isinstance(record, dict):
+                continue
+            code = (record.get("Código IF") or "").strip().upper()
+            if not code or code not in latest_by_code:
+                continue
+            if not _has_identifier(record.get("Cód. identificador do negócio")):
+                continue
+            trade_date = _app_trade_date(record, fallback_date=date_key)
+            if not trade_date:
+                continue
+            if trade_date < min_date_by_code[code] or trade_date > latest_by_code[code]:
+                continue
+            rows_by_code[code].append(_app_trade_row(record, trade_date))
+            kept += 1
+
+    return {
+        "format": TRADES_RECENT_FORMAT,
+        "lookback_days": lookback_days,
+        "generated_at": datetime.now(SAO_PAULO_TZ).isoformat(timespec="seconds"),
+        "source_dates": len(historico),
+        "rows_kept": kept,
+        "columns": [
+            "date",
+            "quantity",
+            "price",
+            "rate",
+            "financial_volume",
+            "isin",
+            "cod_identificador",
+        ],
+        "codes": {
+            code: {"l": latest_by_code[code], "r": rows_by_code[code]}
+            for code in sorted(latest_by_code)
+        },
+    }
 
 
 def ensure_recent_business_days_in_bucket(
@@ -622,6 +853,7 @@ def main() -> None:
         client=client,
         bucket_name=GCS_BUCKET_NAME,
         historico_name=historico_blob_name(),
+        recent_name=trades_recent_blob_name(),
     )
 
     log("Job finished successfully.")

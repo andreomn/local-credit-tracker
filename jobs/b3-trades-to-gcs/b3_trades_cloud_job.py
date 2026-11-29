@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date as date_cls
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -34,7 +35,18 @@ RECENT_BUSINESS_DAYS_TO_ENSURE = int(
 # lookback window as TRADES_LOOKBACK_DAYS in services/app_service.py.
 TRADES_RECENT_FILENAME = os.environ.get("TRADES_RECENT_FILENAME", "trades-recent.json")
 TRADES_RECENT_LOOKBACK_DAYS = int(os.environ.get("TRADES_RECENT_LOOKBACK_DAYS", "10"))
-TRADES_RECENT_FORMAT = "trades-recent-v1"
+TRADES_RECENT_FORMAT = "trades-recent-v2"
+
+# B3 BDI "Negociação consolidada" (ConsolidatedRecords): per ticker / settlement
+# date / "Classificação do negócio" (INTRAGRUPO, EXTRAGRUPO, "-"). Used by the
+# web app for volume ex-intragrupo. Only these instrument types are kept.
+CONSOLIDATED_TABLE = os.environ.get("CONSOLIDATED_TABLE", "ConsolidatedRecords")
+CONSOLIDATED_BUSINESS_DAYS = int(os.environ.get("CONSOLIDATED_BUSINESS_DAYS", "10"))
+CONSOLIDATED_WORKERS = int(os.environ.get("CONSOLIDATED_WORKERS", "6"))
+CONSOLIDATED_PAGE_SIZE = 1000  # BDI rejects larger pages
+CONSOLIDATED_INSTRUMENTS = {
+    "DEB", "CRI", "CRA", "CRI PÚBLICO", "CRA PÚBLICO", "NC",
+}
 
 BASE_URL = (
     "https://arquivos.b3.com.br/bdi/table/"
@@ -67,6 +79,14 @@ def daily_json_blob_name(date_str: str) -> str:
 
 def historico_blob_name() -> str:
     return f"{GCS_PREFIX.rstrip('/')}/historico-trades.json"
+
+
+def consolidated_prefix() -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/consolidated/"
+
+
+def consolidated_blob_name(date_str: str) -> str:
+    return f"{consolidated_prefix()}{date_str}.json"
 
 
 def trades_recent_blob_name() -> str:
@@ -191,6 +211,157 @@ def fetch_page(session: requests.Session, target_date: str, page: int) -> dict:
     raise RuntimeError(
         f"Failed to download page {page} after {MAX_RETRIES} attempts"
     ) from last_err
+
+
+def fetch_table_page(
+    session: requests.Session,
+    table: str,
+    target_date: str,
+    page: int,
+    page_size: int,
+) -> dict:
+    url = BASE_URL.format(
+        table_endpoint=table,
+        date=target_date,
+        page=page,
+        page_size=page_size,
+    )
+    last_err = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = session.post(url, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT))
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:
+            last_err = e
+            wait_s = min(2 ** attempt, 20)
+            log(f"{table} page {page} failed on attempt {attempt}/{MAX_RETRIES}: {e}")
+            if attempt < MAX_RETRIES:
+                time.sleep(wait_s)
+    raise RuntimeError(f"Failed to download {table} page {page}") from last_err
+
+
+def _num(value):
+    if value is None or value == "" or value == "-":
+        return None
+    try:
+        return float(value)
+    except Exception:
+        return None
+
+
+def fetch_consolidated_rows(session: requests.Session, target_date: str) -> list[list]:
+    """
+    Downloads the whole ConsolidatedRecords table for one date and keeps only
+    CONSOLIDATED_INSTRUMENTS. Row format:
+      [code, instrument, settlement_date, quantity, min, avg, max, closing,
+       number_of_trades, volume, business_class, osc]
+    """
+    first = fetch_table_page(session, CONSOLIDATED_TABLE, target_date, 1, CONSOLIDATED_PAGE_SIZE)
+    table = first.get("table") or {}
+    page_count = int(table.get("pageCount") or 0)
+    columns = [c.get("name") for c in (table.get("columns") or [])]
+    if not page_count or not columns:
+        return []
+
+    idx = {name: i for i, name in enumerate(columns)}
+    required = ["TckrSymb", "InstrumentCode", "SettlementDt", "Quantity", "Minimum",
+                "Average", "Maximum", "Closing", "NumberOfTrades", "Volume",
+                "BusinessClass", "Osc"]
+    missing = [c for c in required if c not in idx]
+    if missing:
+        raise RuntimeError(f"{CONSOLIDATED_TABLE}: unexpected layout, missing {missing}")
+
+    def keep(values):
+        out = []
+        for v in values or []:
+            instrument = str(v[idx["InstrumentCode"]] or "").strip().upper()
+            if instrument not in CONSOLIDATED_INSTRUMENTS:
+                continue
+            code = str(v[idx["TckrSymb"]] or "").strip().upper()
+            if not code:
+                continue
+            out.append([
+                code,
+                instrument,
+                (str(v[idx["SettlementDt"]] or "")[:10]) or None,
+                _num(v[idx["Quantity"]]),
+                _num(v[idx["Minimum"]]),
+                _num(v[idx["Average"]]),
+                _num(v[idx["Maximum"]]),
+                _num(v[idx["Closing"]]),
+                _num(v[idx["NumberOfTrades"]]),
+                _num(v[idx["Volume"]]),
+                str(v[idx["BusinessClass"]] or "-").strip().upper() or "-",
+                _num(v[idx["Osc"]]),
+            ])
+        return out
+
+    rows = keep(table.get("values"))
+
+    def get_page(page: int):
+        return keep((fetch_table_page(
+            session, CONSOLIDATED_TABLE, target_date, page, CONSOLIDATED_PAGE_SIZE
+        ).get("table") or {}).get("values"))
+
+    with ThreadPoolExecutor(max_workers=CONSOLIDATED_WORKERS) as pool:
+        for chunk in pool.map(get_page, range(2, page_count + 1)):
+            rows.extend(chunk)
+
+    log(f"{CONSOLIDATED_TABLE} {target_date}: {page_count} page(s), kept {len(rows)} row(s)")
+    return rows
+
+
+def ensure_consolidated_in_bucket(
+    client: storage.Client,
+    session: requests.Session,
+    requested_date: str,
+) -> None:
+    """
+    Keeps gs://<bucket>/<GCS_PREFIX>/consolidated/YYYY-MM-DD.json for the last
+    CONSOLIDATED_BUSINESS_DAYS business days. The most recent date is always
+    refreshed (the table can be completed later in the day).
+    """
+    dates = get_recent_business_dates(requested_date, CONSOLIDATED_BUSINESS_DAYS)
+    for i, target_date in enumerate(dates):
+        name = consolidated_blob_name(target_date)
+        if i > 0 and blob_exists(client, GCS_BUCKET_NAME, name):
+            continue
+        try:
+            t0 = time.time()
+            rows = fetch_consolidated_rows(session, target_date)
+        except Exception as e:
+            log(f"WARNING: could not download {CONSOLIDATED_TABLE} for {target_date}: {e}")
+            continue
+        if not rows:
+            log(f"{CONSOLIDATED_TABLE}: no rows for {target_date}; not saved")
+            continue
+        payload = {"date": target_date, "table": CONSOLIDATED_TABLE, "rows": rows}
+        upload_bytes(
+            client=client,
+            bucket_name=GCS_BUCKET_NAME,
+            blob_name=name,
+            data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            content_type="application/json",
+        )
+        log(f"{CONSOLIDATED_TABLE} {target_date} saved in {time.time() - t0:.1f}s")
+
+
+def load_consolidated_from_bucket(client: storage.Client, bucket_name: str) -> dict[str, list[list]]:
+    """Returns {date: rows} for the most recent CONSOLIDATED_BUSINESS_DAYS files."""
+    blobs = [
+        b for b in client.list_blobs(bucket_name, prefix=consolidated_prefix())
+        if re.search(r"\d{4}-\d{2}-\d{2}\.json$", b.name)
+    ]
+    blobs.sort(key=lambda b: b.name)
+    out: dict[str, list[list]] = {}
+    for blob in blobs[-CONSOLIDATED_BUSINESS_DAYS:]:
+        try:
+            data = json.loads(blob.download_as_bytes().decode("utf-8"))
+            out[data["date"]] = data.get("rows") or []
+        except Exception as e:
+            log(f"WARNING: could not read {blob.name}: {e}")
+    return out
 
 
 def date_has_rows(session: requests.Session, target_date: str) -> bool:
@@ -544,7 +715,9 @@ def rebuild_historico_from_daily_csvs(
 
     if recent_name:
         t0 = time.time()
-        recent = build_trades_recent_index(historico)
+        consolidated = load_consolidated_from_bucket(client, bucket_name)
+        log(f"Consolidated files loaded: {sorted(consolidated)}")
+        recent = build_trades_recent_index(historico, consolidated_by_date=consolidated)
         recent_bytes = json.dumps(recent, **compact_kwargs).encode("utf-8")
         upload_bytes(
             client=client,
@@ -651,7 +824,7 @@ def _app_trade_date(record: dict, fallback_date=None):
 
 
 def _app_trade_row(record: dict, trade_date: str) -> list:
-    """Row as [date, quantity, price, rate, financial_volume, isin, cod_identificador]."""
+    """Row as [date, quantity, price, rate, financial_volume, isin, cod_identificador, settlement_date]."""
     quantity = _app_parse_int(record.get("Quantidade negociada"))
     price = _app_parse_number(record.get("Preço negócio"))
     rate = _app_parse_number(record.get("Taxa negócio"))
@@ -673,6 +846,7 @@ def _app_trade_row(record: dict, trade_date: str) -> list:
         (cod_identificador or "").strip()
         if isinstance(cod_identificador, str)
         else cod_identificador,
+        _app_parse_iso_date(record.get("Data liquidação")),
     ]
 
 
@@ -681,9 +855,14 @@ def _has_identifier(cod_identificador) -> bool:
     return bool(cod_id_str) and cod_id_str != "-"
 
 
+def _is_cancelled(record: dict) -> bool:
+    return str(record.get("Situação negócio") or "").strip().lower().startswith("cancel")
+
+
 def build_trades_recent_index(
     historico: dict[str, list[dict]],
     lookback_days: int = TRADES_RECENT_LOOKBACK_DAYS,
+    consolidated_by_date: dict[str, list[list]] | None = None,
 ) -> dict:
     """
     Builds, per ticker ("Código IF"), what the web app's /trades needs:
@@ -696,6 +875,8 @@ def build_trades_recent_index(
     reproduce exactly what the app computed from the full historico.
     """
     latest_by_code: dict[str, str] = {}
+    # Last traded price per ticker and day (non-cancelled, latest "Horário negócio").
+    trade_close: dict[str, dict[str, tuple[str, float]]] = {}
 
     for date_key, day_rows in historico.items():
         if not isinstance(day_rows, list):
@@ -712,6 +893,15 @@ def build_trades_recent_index(
             current = latest_by_code.get(code)
             if current is None or trade_date > current:
                 latest_by_code[code] = trade_date
+
+            if not _is_cancelled(record):
+                price = _app_parse_number(record.get("Preço negócio"))
+                if price:
+                    hhmm = str(record.get("Horário negócio") or "")
+                    by_day = trade_close.setdefault(code, {})
+                    prev = by_day.get(trade_date)
+                    if prev is None or hhmm >= prev[0]:
+                        by_day[trade_date] = (hhmm, price)
 
     min_date_by_code = {
         code: (date_cls.fromisoformat(latest) - timedelta(days=lookback_days - 1)).isoformat()
@@ -740,12 +930,54 @@ def build_trades_recent_index(
             rows_by_code[code].append(_app_trade_row(record, trade_date))
             kept += 1
 
+    # Consolidated (intra/extragrupo) groups per ticker and day.
+    consolidated_by_date = consolidated_by_date or {}
+    cons_by_code: dict[str, dict[str, list[list]]] = {}
+    cons_close: dict[str, dict[str, float]] = {}
+    for day, rows in consolidated_by_date.items():
+        for row in rows:
+            code = row[0]
+            cons_by_code.setdefault(code, {}).setdefault(day, []).append(row)
+            if row[7]:
+                cons_close.setdefault(code, {})[day] = row[7]
+
+    def closes_for(code: str) -> dict[str, float]:
+        merged = {d: p for d, (_, p) in trade_close.get(code, {}).items()}
+        merged.update(cons_close.get(code, {}))  # B3 "Último preço" wins
+        return merged
+
+    codes_out = {}
+    for code in sorted(set(latest_by_code) | set(cons_by_code)):
+        entry: dict = {}
+        if code in latest_by_code:
+            entry["l"] = latest_by_code[code]
+            entry["r"] = rows_by_code.get(code, [])
+        closes = closes_for(code)
+        if closes:
+            last_day = max(closes)
+            entry["lp"] = [last_day, closes[last_day]]
+        if code in cons_by_code:
+            days_sorted = sorted(closes)
+            c_rows = []
+            for day in sorted(cons_by_code[code]):
+                earlier = [d for d in days_sorted if d < day]
+                prev_day = earlier[-1] if earlier else None
+                for g in cons_by_code[code][day]:
+                    # [date, settle, qty, vol, n, class, min, avg, max, close, osc, prev_date, prev_close]
+                    c_rows.append([
+                        day, g[2], g[3], g[9], g[8], g[10], g[4], g[5], g[6], g[7], g[11],
+                        prev_day, closes.get(prev_day) if prev_day else None,
+                    ])
+            entry["c"] = c_rows
+        codes_out[code] = entry
+
     return {
         "format": TRADES_RECENT_FORMAT,
         "lookback_days": lookback_days,
         "generated_at": datetime.now(SAO_PAULO_TZ).isoformat(timespec="seconds"),
         "source_dates": len(historico),
         "rows_kept": kept,
+        "consolidated_dates": sorted(consolidated_by_date),
         "columns": [
             "date",
             "quantity",
@@ -754,11 +986,14 @@ def build_trades_recent_index(
             "financial_volume",
             "isin",
             "cod_identificador",
+            "settlement_date",
         ],
-        "codes": {
-            code: {"l": latest_by_code[code], "r": rows_by_code[code]}
-            for code in sorted(latest_by_code)
-        },
+        "consolidated_columns": [
+            "date", "settlement_date", "quantity", "volume", "number_of_trades",
+            "business_class", "min", "avg", "max", "closing", "osc",
+            "prev_date", "prev_close",
+        ],
+        "codes": codes_out,
     }
 
 
@@ -848,6 +1083,12 @@ def main() -> None:
         requested_date=requested_date,
     )
     log(f"Dates ensured in bucket: {ensured_dates}")
+
+    ensure_consolidated_in_bucket(
+        client=client,
+        session=session,
+        requested_date=requested_date,
+    )
 
     rebuild_historico_from_daily_csvs(
         client=client,

@@ -544,6 +544,54 @@
       overflow-x: auto;
     }
 
+    .trades-summary {
+      margin: 6px 0 4px 0;
+    }
+
+    .summary-title {
+      color: #1d2870;
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      margin: 14px 0 2px 0;
+    }
+
+    .summary-note {
+      color: var(--muted);
+      font-size: 12px;
+      margin: 0 0 4px 0;
+    }
+
+    .summary-table {
+      margin-bottom: 18px;
+    }
+
+    .summary-table th,
+    .summary-table td {
+      white-space: nowrap;
+    }
+
+    .summary-table td.num {
+      text-align: right;
+    }
+
+    .summary-table td.idle {
+      color: var(--muted);
+      font-style: italic;
+    }
+
+    .summary-table tr.total-row td {
+      font-weight: 800;
+      background: #eef2fb;
+      border-top: 2px solid var(--line);
+    }
+
+    .summary-idle-list {
+      color: var(--muted);
+      font-size: 12px;
+      margin: -10px 0 16px 0;
+    }
+
     #trades-table th,
     #trades-table td,
     #all-data-table th,
@@ -885,6 +933,8 @@
         <div id="trades-cache-progress-bar" class="cache-progress-bar"></div>
       </div>
       <div id="trades-cache-progress-label" class="cache-progress-label"></div>
+
+      <div id="trades-summary" class="trades-summary" style="display:none"></div>
 
       <div class="table-scroll">
         <table id="trades-table">
@@ -1886,6 +1936,8 @@
 
       msg.innerText = "Loading trades...";
 
+      loadTradesSummary(url.replace("/trades?", "/trades-summary?"));
+
       const resp = await fetch(url);
       if (!resp.ok) {
         msg.innerText = "Error loading trades.";
@@ -1928,6 +1980,133 @@
           "Latest trade date in file: " + formatDateDDMMMYY_EN(data.reference_date) +
           " | Showing last 10 days" + scopeText;
       }
+    }
+
+    // ---- Resumo por ticker (Negociação consolidada B3: intragrupo / extragrupo) ----
+    let tradesSummaryRequest = 0;
+
+    function summaryNum(v, dec) {
+      if (v === null || v === undefined || v === "") return "—";
+      return formatNumberWithThousands(v, dec);
+    }
+
+    function summaryPct(v, dec) {
+      if (v === null || v === undefined || v === "") return "—";
+      return formatNumberWithThousands(v, dec) + "%";
+    }
+
+    function summaryVar(v) {
+      if (v === null || v === undefined || v === "") return "<td class=\"num\">—</td>";
+      const sign = Number(v) > 0 ? "+" : "";
+      return `<td class="num ${signedCellClass(v)}">${sign}${formatNumberWithThousands(v, 2)}%</td>`;
+    }
+
+    function summaryHeader() {
+      return `
+        <thead>
+          <tr>
+            <th>Ticker</th>
+            <th>Qtd</th>
+            <th>Volume (R$)</th>
+            <th>Vol. ex-intra (R$)</th>
+            <th>Nº neg.</th>
+            <th>Dias</th>
+            <th>PU médio</th>
+            <th>PU médio ex-intra</th>
+            <th>% PU Par</th>
+            <th>% PU Par ex-intra</th>
+            <th>Taxa média</th>
+            <th>Taxa ex-intra</th>
+            <th>PU mín</th>
+            <th>PU máx</th>
+            <th>Último PU</th>
+            <th>Data</th>
+            <th>Var. vs últ. neg.</th>
+            <th>Part. %</th>
+          </tr>
+        </thead>`;
+    }
+
+    function summaryRowHtml(r, isTotal) {
+      if (!isTotal && !r.has_trades) {
+        return `<tr>
+          <td class="code">${tickerLink(r.code)}</td>
+          <td class="idle">sem negócios</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>
+          <td class="num">${summaryNum(r.last_pu, 6)}</td>
+          <td>${r.last_date ? formatDateDDMMMYY_EN(r.last_date) : "—"}</td>
+          <td class="num">—</td><td class="num">—</td>
+        </tr>`;
+      }
+      return `<tr class="${isTotal ? "total-row" : ""}">
+        <td class="code">${isTotal ? "TOTAL" : tickerLink(r.code)}</td>
+        <td class="num">${summaryNum(r.quantity, 0)}</td>
+        <td class="num">${summaryNum(r.volume, 2)}</td>
+        <td class="num">${summaryNum(r.volume_ex_intra, 2)}${isTotal && r.ex_intra_partial ? "*" : ""}</td>
+        <td class="num">${summaryNum(r.trades, 0)}</td>
+        <td class="num">${summaryNum(r.days, 0)}</td>
+        <td class="num">${summaryNum(r.pu_avg, 6)}</td>
+        <td class="num">${summaryNum(r.pu_avg_ex_intra, 6)}</td>
+        <td class="num">${summaryPct(r.pct_pu_par, 2)}</td>
+        <td class="num">${summaryPct(r.pct_pu_par_ex_intra, 2)}</td>
+        <td class="num">${summaryPct(r.rate_avg, 2)}</td>
+        <td class="num">${summaryPct(r.rate_ex_intra, 2)}</td>
+        <td class="num">${summaryNum(r.pu_min, 6)}</td>
+        <td class="num">${summaryNum(r.pu_max, 6)}</td>
+        <td class="num">${summaryNum(r.last_pu, 6)}</td>
+        <td>${r.last_date ? formatDateDDMMMYY_EN(r.last_date) : "—"}</td>
+        ${summaryVar(r.var_last_pct)}
+        <td class="num">${summaryPct(r.share_pct, 1)}</td>
+      </tr>`;
+    }
+
+    function summaryTableHtml(block) {
+      const rows = (block.rows || []).map(r => summaryRowHtml(r, false)).join("");
+      const total = block.total ? summaryRowHtml(block.total, true) : "";
+      return `<div class="table-scroll"><table class="summary-table">${summaryHeader()}<tbody>${rows}${total}</tbody></table></div>`;
+    }
+
+    async function loadTradesSummary(url) {
+      const box = document.getElementById("trades-summary");
+      const requestId = ++tradesSummaryRequest;
+      box.style.display = "none";
+      box.innerHTML = "";
+
+      let data = null;
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return;
+        data = await resp.json();
+      } catch (e) {
+        console.log("Could not load trades summary:", e);
+        return;
+      }
+      if (requestId !== tradesSummaryRequest || !data || !data.available) return;
+
+      const start = formatDateDDMMMYY_EN(data.window_start);
+      const end = formatDateDDMMMYY_EN(data.window_end);
+      let html = `
+        <h3 class="summary-title">Resumo por ticker — ${start} a ${end}</h3>
+        <p class="summary-note">Fonte: B3, Negociação consolidada (intragrupo/extragrupo) e Negócio a negócio. Vol. ex-intra exclui negócios intragrupo. % PU Par usa o PU Par ANBIMA da data de liquidação. Taxa: média ponderada por volume da taxa dos negócios na B3. Var.: último PU do dia contra o último PU do pregão anterior com negócio.</p>
+        ${summaryTableHtml(data.period)}
+        ${data.period.total && data.period.total.ex_intra_partial ? '<div class="summary-idle-list">* Soma só dos tickers com classificação intra/extragrupo na B3 (os marcados com — ficam de fora).</div>' : ""}`;
+
+      (data.daily || []).forEach(day => {
+        if (!(day.rows || []).length) return;
+        html += `<h3 class="summary-title">Dia por ticker — ${formatDateDDMMMYY_EN(day.date)}</h3>`;
+        html += summaryTableHtml(day);
+        if (day.total && day.total.ex_intra_partial) {
+          html += `<div class="summary-idle-list">* Soma só dos tickers com classificação intra/extragrupo na B3 (os marcados com — ficam de fora).</div>`;
+        }
+        if ((day.no_trades || []).length) {
+          html += `<div class="summary-idle-list">Sem negócios no dia: ${day.no_trades.join(", ")}</div>`;
+        }
+      });
+
+      box.innerHTML = html;
+      box.style.display = "block";
     }
 
     async function setAllDataIndex(indexName) {

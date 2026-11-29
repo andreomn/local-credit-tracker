@@ -24,7 +24,7 @@ from . import app_service as legacy
 
 B3_TRADES_RECENT_FILENAME = os.environ.get("B3_TRADES_RECENT_FILENAME", "trades-recent.json")
 TRADES_RECENT_ENABLED = os.environ.get("TRADES_RECENT_ENABLED", "1").lower() not in ("0", "false", "no")
-TRADES_RECENT_FORMAT = "trades-recent-v1"
+TRADES_RECENT_FORMATS = ("trades-recent-v1", "trades-recent-v2")
 MISSING_RETRY_SECONDS = 300
 
 _cache = None
@@ -39,7 +39,7 @@ def get_trades_recent_blob_name() -> str:
 
 def parse_trades_recent_index(data):
     """Validates the index JSON and converts rows to the /trades row format."""
-    if not isinstance(data, dict) or data.get("format") != TRADES_RECENT_FORMAT:
+    if not isinstance(data, dict) or data.get("format") not in TRADES_RECENT_FORMATS:
         print("trades-recent com formato desconhecido; ignorando.")
         return None
     if data.get("lookback_days") != legacy.TRADES_LOOKBACK_DAYS:
@@ -52,7 +52,8 @@ def parse_trades_recent_index(data):
     codes = {}
     for code, entry in (data.get("codes") or {}).items():
         rows = []
-        for date_str, quantity, price, rate, financial_volume, isin, cod_id in entry.get("r") or []:
+        settlements = []
+        for date_str, quantity, price, rate, financial_volume, isin, cod_id, *extra in entry.get("r") or []:
             rows.append(
                 {
                     "code": code,
@@ -66,13 +67,21 @@ def parse_trades_recent_index(data):
                     "cod_identificador": cod_id,
                 }
             )
-        codes[code] = {"latest": entry.get("l"), "rows": rows}
+            settlements.append(extra[0] if extra else None)
+        codes[code] = {
+            "latest": entry.get("l"),
+            "rows": rows,
+            "settlements": settlements,
+            "last_price": entry.get("lp"),
+            "consolidated": entry.get("c") or [],
+        }
 
     return {
         "codes": codes,
         "generated_at": data.get("generated_at"),
         "source_dates": data.get("source_dates") or 0,
         "rows_kept": data.get("rows_kept") or 0,
+        "consolidated_dates": data.get("consolidated_dates") or [],
     }
 
 

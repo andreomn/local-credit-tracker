@@ -1,6 +1,7 @@
 from flask import Flask
 
 from services import app_service as legacy
+from services import trades_recent
 
 app = Flask(__name__)
 
@@ -46,16 +47,16 @@ def all_data_route_alias():
 
 @app.route("/warm-trades-cache")
 def warm_trades_cache_route_alias():
-    return legacy.warm_trades_cache_route()
+    return trades_recent.warm_trades_cache_route()
 
 @app.route("/trades")
 def trades_route():
-    return legacy.trades_route()
+    return trades_recent.trades_route()
 
 
 @app.route("/warm_trades_cache")
 def warm_trades_cache_route():
-    return legacy.warm_trades_cache_route()
+    return trades_recent.warm_trades_cache_route()
 
 
 @app.route("/cvm/company-list")

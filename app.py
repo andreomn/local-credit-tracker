@@ -5,6 +5,7 @@ from flask import Flask, jsonify, request
 from services import app_service as legacy
 from services import trades_recent
 from services import trades_summary
+from services import ticker_detail
 from services import warmup
 
 app = Flask(__name__)
@@ -88,6 +89,16 @@ def trades_route():
 @app.route("/trades_summary")
 def trades_summary_route():
     return trades_summary.trades_summary_route()
+
+
+@app.route("/ticker-detail")
+def ticker_detail_route():
+    return ticker_detail.ticker_detail_route()
+
+
+@app.route("/ticker-events")
+def ticker_events_route():
+    return ticker_detail.ticker_events_route()
 
 
 @app.route("/warm_trades_cache")

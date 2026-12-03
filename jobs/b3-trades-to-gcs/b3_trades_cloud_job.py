@@ -44,6 +44,12 @@ CONSOLIDATED_TABLE = os.environ.get("CONSOLIDATED_TABLE", "ConsolidatedRecords")
 CONSOLIDATED_BUSINESS_DAYS = int(os.environ.get("CONSOLIDATED_BUSINESS_DAYS", "10"))
 CONSOLIDATED_WORKERS = int(os.environ.get("CONSOLIDATED_WORKERS", "6"))
 CONSOLIDATED_PAGE_SIZE = 1000  # BDI rejects larger pages
+# Per-ticker trade history for the web app's ticker panel:
+# gs://<bucket>/<GCS_PREFIX>/by_code/<CODE>.json
+TRADES_BY_CODE_ENABLED = os.environ.get("TRADES_BY_CODE_ENABLED", "1").lower() not in ("0", "false", "no")
+TRADES_BY_CODE_INSTRUMENTS = {"DEB", "CRI", "CRA", "NC"}
+TRADES_BY_CODE_WORKERS = int(os.environ.get("TRADES_BY_CODE_WORKERS", "16"))
+
 CONSOLIDATED_INSTRUMENTS = {
     "DEB", "CRI", "CRA", "CRI PÚBLICO", "CRA PÚBLICO", "NC",
 }
@@ -87,6 +93,10 @@ def consolidated_prefix() -> str:
 
 def consolidated_blob_name(date_str: str) -> str:
     return f"{consolidated_prefix()}{date_str}.json"
+
+
+def trades_by_code_blob_name(code: str) -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/by_code/{code}.json"
 
 
 def trades_recent_blob_name() -> str:
@@ -726,6 +736,14 @@ def rebuild_historico_from_daily_csvs(
             data=recent_bytes,
             content_type="application/json",
         )
+        if TRADES_BY_CODE_ENABLED:
+            t1 = time.time()
+            try:
+                by_code = build_trades_by_code(historico)
+                uploaded = upload_trades_by_code(client, bucket_name, by_code)
+                log(f"Trades by code DONE: {uploaded} ticker file(s) in {time.time() - t1:.1f}s")
+            except Exception as e:
+                log(f"WARNING: trades by code failed: {e}")
         log(
             f"Recent trades index DONE: {len(recent['codes'])} ticker(s), "
             f"{recent['rows_kept']} row(s), "
@@ -857,6 +875,69 @@ def _has_identifier(cod_identificador) -> bool:
 
 def _is_cancelled(record: dict) -> bool:
     return str(record.get("Situação negócio") or "").strip().lower().startswith("cancel")
+
+
+def build_trades_by_code(historico: dict[str, list[dict]]) -> dict[str, list[list]]:
+    """
+    Confirmed, identified trades per ticker (DEB/CRI/CRA/NC), newest first,
+    deduplicated by "Cód. identificador do negócio". Row format:
+      [date, quantity, price, rate, financial_volume, settlement_date, time, origin, cod_identificador]
+    """
+    out: dict[str, dict[str, list]] = {}
+    for date_key, day_rows in historico.items():
+        if not isinstance(day_rows, list):
+            continue
+        for record in day_rows:
+            if not isinstance(record, dict):
+                continue
+            instrument = str(record.get("Instrumento financeiro") or "").strip().upper()
+            if instrument not in TRADES_BY_CODE_INSTRUMENTS or _is_cancelled(record):
+                continue
+            code = (record.get("Código IF") or "").strip().upper()
+            cod_id = record.get("Cód. identificador do negócio")
+            if not code or not _has_identifier(cod_id):
+                continue
+            trade_date = _app_trade_date(record, fallback_date=date_key)
+            if not trade_date:
+                continue
+            row = _app_trade_row(record, trade_date)  # [date, qty, price, rate, vol, isin, cod_id, settle]
+            key = str(cod_id).strip()
+            out.setdefault(code, {})[key] = [
+                row[0], row[1], row[2], row[3], row[4], row[7],
+                str(record.get("Horário negócio") or ""),
+                str(record.get("Origem negócio") or ""),
+                key,
+            ]
+    result = {}
+    for code, by_id in out.items():
+        rows = list(by_id.values())
+        rows.sort(key=lambda r: (r[0] or "", r[6] or "", r[8] or ""), reverse=True)
+        result[code] = rows
+    return result
+
+
+def upload_trades_by_code(client: storage.Client, bucket_name: str, by_code: dict[str, list[list]]) -> int:
+    generated_at = datetime.now(SAO_PAULO_TZ).isoformat(timespec="seconds")
+    bucket = client.bucket(bucket_name)
+
+    def put(item):
+        code, rows = item
+        payload = {
+            "code": code,
+            "generated_at": generated_at,
+            "columns": ["date", "quantity", "price", "rate", "financial_volume",
+                        "settlement_date", "time", "origin", "cod_identificador"],
+            "rows": rows,
+        }
+        blob = bucket.blob(trades_by_code_blob_name(code))
+        blob.upload_from_string(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            content_type="application/json",
+        )
+        return 1
+
+    with ThreadPoolExecutor(max_workers=TRADES_BY_CODE_WORKERS) as pool:
+        return sum(pool.map(put, by_code.items()))
 
 
 def build_trades_recent_index(

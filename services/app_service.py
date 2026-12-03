@@ -765,6 +765,11 @@ class _IssuerIndex:
     def __init__(self, hist):
         self.hist_id = id(hist)
         self.norm_by_raw = {}
+        # Nome normalizado forte (sem acento, pontuação, "S.A."/"S/A"/"SA"
+        # padronizados): duas grafias da mesma empresa têm a mesma chave.
+        self.key_by_raw = {}
+        # chave -> {nome exibido: [n_pontos, data_mais_recente]}
+        self.variants_by_key = {}
         codes_by_raw = {}
         for code, series in hist.items():
             for p in series:
@@ -772,13 +777,84 @@ class _IssuerIndex:
                 codes = codes_by_raw.get(raw)
                 if codes is None:
                     self.norm_by_raw[raw] = normalize_text_search(raw)
+                    self.key_by_raw[raw] = normalize_company_for_match(raw)
                     codes = codes_by_raw[raw] = {}
                 codes[code] = True
+                key = self.key_by_raw[raw]
+                if key:
+                    name = clean_issuer_py(raw)
+                    stats = self.variants_by_key.setdefault(key, {}).setdefault(name, [0, ""])
+                    stats[0] += 1
+                    d = p.get("date") or ""
+                    if d > stats[1]:
+                        stats[1] = d
         self.codes_by_raw = {raw: list(codes) for raw, codes in codes_by_raw.items()}
         self.issuers = sorted({c for c in (clean_issuer_py(r) for r in self.norm_by_raw) if c})
 
-    def matching_raws(self, q_norm):
-        return {raw for raw, norm in self.norm_by_raw.items() if norm and q_norm in norm}
+    def matching_raws(self, q_norm, q_key=""):
+        """
+        Emissores que batem com a busca: a regra antiga (trecho do nome
+        normalizado simples) OU a chave normalizada forte começando numa
+        palavra, para que "Participacoes", "Participações" e versões com/sem
+        vírgula encontrem todas as grafias da mesma empresa.
+        """
+        out = set()
+        padded_q = " " + q_key if q_key else None
+        for raw, norm in self.norm_by_raw.items():
+            if norm and q_norm and q_norm in norm:
+                out.add(raw)
+                continue
+            if padded_q:
+                key = self.key_by_raw.get(raw)
+                if key and padded_q in " " + key:
+                    out.add(raw)
+        return out
+
+
+def _accent_count(name):
+    return sum(1 for ch in name if ord(ch) > 127)
+
+
+def _pick_display_name(variants):
+    """Entre as grafias de uma empresa, prefere a acentuada, depois a mais recente e a mais usada."""
+    items = sorted(variants.items())  # empate final: ordem alfabética
+    return max(items, key=lambda kv: (_accent_count(kv[0]), kv[1][1], kv[1][0]))[0]
+
+
+_canonical_cache = {"ids": None, "by_key": {}}
+_canonical_lock = threading.Lock()
+
+
+def issuer_display_names():
+    """
+    chave normalizada -> nome único exibido, considerando debêntures e CRI/CRA
+    juntos (a mesma empresa aparece com o mesmo nome nas duas listas).
+    """
+    indexes = [get_issuer_index(k, build=True) for k in ("debenture", "cricra")]
+    indexes = [i for i in indexes if i is not None]
+    ids = tuple(id(i) for i in indexes)
+    if _canonical_cache["ids"] == ids:
+        return _canonical_cache["by_key"]
+    merged = {}
+    for idx in indexes:
+        for key, variants in idx.variants_by_key.items():
+            bucket = merged.setdefault(key, {})
+            for name, (count, last) in variants.items():
+                cur = bucket.setdefault(name, [0, ""])
+                cur[0] += count
+                cur[1] = max(cur[1], last)
+    by_key = {key: _pick_display_name(v) for key, v in merged.items()}
+    with _canonical_lock:
+        _canonical_cache["ids"] = ids
+        _canonical_cache["by_key"] = by_key
+    return by_key
+
+
+def issuer_display_name(raw, idx=None):
+    key = (idx.key_by_raw.get(raw) if idx is not None else None) or normalize_company_for_match(raw)
+    if not key:
+        return clean_issuer_py(raw)
+    return issuer_display_names().get(key) or clean_issuer_py(raw)
 
 
 def get_issuer_index(asset_class="debenture", hist=None, build=False):
@@ -818,10 +894,11 @@ def find_codes_for_issuer(issuer_query: str):
     histories = [load_history(asset_class="debenture"), load_history(asset_class="cricra")]
     codes = set()
 
-    indexes = [get_issuer_index(k, hist=h) for k, h in zip(("debenture", "cricra"), histories)]
+    q_key = normalize_company_for_match(issuer_query)
+    indexes = [get_issuer_index(k, hist=h, build=True) for k, h in zip(("debenture", "cricra"), histories)]
     if all(indexes):
         for idx in indexes:
-            for raw in idx.matching_raws(q_norm):
+            for raw in idx.matching_raws(q_norm, q_key):
                 for code in idx.codes_by_raw[raw]:
                     codes.add((code or "").strip().upper())
         return sorted(c for c in codes if c)
@@ -1056,11 +1133,15 @@ def compute_issuers(asset_class):
     keys = ["debenture", "cricra"] if asset_class == "trades" else [asset_class]
     histories = [load_history(asset_class=k) for k in keys]
 
-    indexes = [get_issuer_index(k, hist=h) for k, h in zip(keys, histories)]
+    indexes = [get_issuer_index(k, hist=h, build=True) for k, h in zip(keys, histories)]
     if all(indexes):
+        # Uma linha por empresa: grafias que só diferem em acento, pontuação
+        # ou "S.A."/"S/A" viram um único nome.
+        display = issuer_display_names()
         issuers = set()
         for idx in indexes:
-            issuers.update(idx.issuers)
+            for key in idx.variants_by_key:
+                issuers.add(display.get(key) or _pick_display_name(idx.variants_by_key[key]))
         return sorted(issuers)
 
     issuers = set()
@@ -1087,9 +1168,9 @@ def issuer_data_route():
     q_norm = normalize_text_search(issuer_query)
     rows = []
 
-    idx = get_issuer_index(asset_class, hist=hist)
+    idx = get_issuer_index(asset_class, hist=hist, build=True)
     if idx is not None:
-        raws = idx.matching_raws(q_norm)
+        raws = idx.matching_raws(q_norm, normalize_company_for_match(issuer_query))
         codes = []
         for raw in raws:
             for code in idx.codes_by_raw[raw]:
@@ -1102,7 +1183,7 @@ def issuer_data_route():
                     continue
                 row = dict(p)
                 row["code"] = code
-                row["issuer"] = clean_issuer_py(issuer)
+                row["issuer"] = issuer_display_name(issuer, idx)
                 rows.append(row)
         rows.sort(key=lambda x: ((x.get("code") or ""), (x.get("date") or "")))
         return jsonify(rows)

@@ -17,6 +17,11 @@ ISSUERS = [
     "Eletropaulo Metropol. Eletr. de S.p. S.A.",
     "Armac Locacao Logistica e Servicos S.A.",
     "Anima Holding S.A.",
+    "Vamos Locacao de Caminhoes Maquinas e Equipamentos S.A.",
+    "Vamos Locacao de Caminhoes, Maquinas e Equipamentos S.A.",
+    "Light Servicos de Eletricidade S.A.",
+    "Light Serviços de Eletricidade S.A.",
+    "Light S.A.",
     "  rumo   s.a. ",
     "",
     None,
@@ -70,35 +75,70 @@ class FastPathsTest(unittest.TestCase):
         app_service._latest_rows_cache.clear()
         app_service.BACKGROUND_REFRESH_ACTIVE = False
 
-    def _both(self, fn):
-        app_service._issuer_index.clear()
-        app_service._issuers_cache.clear()
-        slow = fn()
-        app_service.get_issuer_index("debenture", build=True)
-        app_service.get_issuer_index("cricra", build=True)
-        app_service._issuers_cache.clear()
-        fast = fn()
-        return slow, fast
+    # ---- reference implementations of the previous behaviour (full scan) ----
+    def _old_issuer_data(self, ac, q):
+        hist = self.cri if ac == "cricra" else self.deb
+        q_norm = app_service.normalize_text_search(q)
+        rows = []
+        for code, series in hist.items():
+            for p in series:
+                n = app_service.normalize_text_search(p.get("issuer"))
+                if n and q_norm in n:
+                    rows.append((code, p["date"], p["index"]))
+        return sorted(rows)
 
-    def test_issuer_data_identical(self):
+    def _old_find_codes(self, q):
+        q_norm = app_service.normalize_text_search(q)
+        if not q_norm:
+            return []
+        out = set()
+        for hist in (self.deb, self.cri):
+            for code, series in hist.items():
+                if any((n := app_service.normalize_text_search(p.get("issuer"))) and q_norm in n for p in series):
+                    out.add(code)
+        return sorted(out)
+
+    def _old_issuers(self, ac):
+        hists = [self.deb, self.cri] if ac == "trades" else [self.cri if ac == "cricra" else self.deb]
+        return sorted({app_service.clean_issuer_py(p.get("issuer")) for h in hists for s in h.values() for p in s} - {""})
+
+    def test_issuer_data_finds_everything_it_found_before(self):
         for q in ["hapvida", "HAPVIDA PARTICIPAÇÕES", "eletropaulo", "s.a.", "rumo", "xyz", "a"]:
             for ac in ("debenture", "cricra"):
-                slow, fast = self._both(
-                    lambda: self.client.get("/issuer-data", query_string={"asset_class": ac, "issuer": q}).get_json()
-                )
-                self.assertEqual(slow, fast, (q, ac))
-        self.assertTrue(fast is not None)
+                new = self.client.get("/issuer-data", query_string={"asset_class": ac, "issuer": q}).get_json()
+                new_keys = sorted((r["code"], r["date"], r["index"]) for r in new)
+                self.assertTrue(set(self._old_issuer_data(ac, q)) <= set(new_keys), (q, ac))
+                order = [(r["code"], r["date"]) for r in new]
+                self.assertEqual(order, sorted(order))  # same ordering rule as before
 
-    def test_find_codes_identical(self):
+    def test_find_codes_finds_everything_it_found_before(self):
         for q in ["hapvida", "bcbf", "eletropaulo metrop", "s.a", "", "nada"]:
-            slow, fast = self._both(lambda: app_service.find_codes_for_issuer(q))
-            self.assertEqual(slow, fast, q)
+            self.assertTrue(set(self._old_find_codes(q)) <= set(app_service.find_codes_for_issuer(q)), q)
 
-    def test_issuers_identical(self):
+    def test_issuer_list_has_one_name_per_company(self):
         for ac in ("debenture", "cricra", "trades"):
-            slow, fast = self._both(lambda: self.client.get(f"/issuers?asset_class={ac}").get_json())
-            self.assertEqual(slow, fast, ac)
-            self.assertTrue(len(fast) > 3)
+            new = self.client.get(f"/issuers?asset_class={ac}").get_json()
+            keys = [app_service.normalize_company_for_match(n) for n in new]
+            self.assertEqual(len(keys), len(set(keys)), ac)  # no duplicates after normalization
+            old_keys = {app_service.normalize_company_for_match(n) for n in self._old_issuers(ac)}
+            self.assertEqual(set(keys), old_keys, ac)  # same companies as before
+        names = self.client.get("/issuers?asset_class=trades").get_json()
+        hap = [n for n in names if "hapvida" in n.lower()]
+        self.assertEqual(hap, ["Hapvida Participações e Investimentos S.A."])  # accented variant wins
+        self.assertEqual(len([n for n in names if n.lower().startswith("vamos")]), 1)  # comma / no comma
+        light = sorted(n for n in names if n.lower().startswith("light"))
+        self.assertEqual(light, ["Light S.A.", "Light Serviços de Eletricidade S.A."])  # different companies stay
+
+    def test_selected_name_returns_all_spellings(self):
+        # Picking the single listed name must return the tickers of every spelling.
+        name = "Hapvida Participações e Investimentos S.A."
+        rows = self.client.get("/issuer-data", query_string={"asset_class": "debenture", "issuer": name}).get_json()
+        expected = set(self._old_issuer_data("debenture", "Hapvida Participacoes e Investimentos S.A.")) | set(
+            self._old_issuer_data("debenture", "HAPVIDA PARTICIPAÇÕES E INVESTIMENTOS S/A")
+        )
+        self.assertEqual({(r["code"], r["date"], r["index"]) for r in rows}, expected)
+        self.assertEqual({r["issuer"] for r in rows}, {name})  # one title for the whole group
+        self.assertTrue(set(app_service.find_codes_for_issuer(name)) >= {c for c, _, _ in expected})
 
     def test_index_follows_history_object(self):
         app_service.get_issuer_index("debenture", build=True)

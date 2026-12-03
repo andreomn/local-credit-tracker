@@ -1,10 +1,26 @@
-from flask import Flask
+import os
+
+from flask import Flask, jsonify
 
 from services import app_service as legacy
 from services import trades_recent
 from services import trades_summary
+from services import warmup
 
 app = Flask(__name__)
+
+# Loads every cache in the background as soon as the container starts
+# (on Cloud Run K_SERVICE is always set). Disabled in tests/local runs unless
+# WARMUP_ON_START=1.
+if os.environ.get("WARMUP_ON_START", "1" if os.environ.get("K_SERVICE") else "0") == "1":
+    warmup.start()
+
+
+@app.route("/healthz")
+def healthz():
+    """Startup probe: 200 only when the caches are warm (or the warm-up timed out)."""
+    status = warmup.status()
+    return jsonify(status), (200 if status["ready"] else 503)
 
 
 @app.route("/")

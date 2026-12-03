@@ -800,10 +800,124 @@
         height: 390px;
       }
     }
+
+    /* ---------- Ticker detail panel ---------- */
+    .td-overlay {
+      position: fixed; inset: 0; background: rgba(5, 11, 46, 0.32);
+      opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 900;
+    }
+    .td-overlay.open { opacity: 1; pointer-events: auto; }
+    .td-panel {
+      position: fixed; top: 0; right: 0; height: 100vh; width: min(960px, 96vw);
+      background: var(--page); box-shadow: -12px 0 40px rgba(7, 18, 74, 0.18);
+      transform: translateX(100%); transition: transform .22s ease; z-index: 901;
+      display: flex; flex-direction: column;
+    }
+    .td-panel.open { transform: translateX(0); }
+    .td-head {
+      background: linear-gradient(153deg, var(--navy-deep) 0%, #07124a 58%, #102a72 100%);
+      color: #fff; padding: 18px 22px 0 22px; flex: 0 0 auto;
+    }
+    .td-head-top { display: flex; align-items: flex-start; gap: 12px; }
+    .td-panel .td-title { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; color: #fff; }
+    .td-panel .td-title { -webkit-text-fill-color: #fff; background: none; }
+    .td-issuer { color: #c9d4ff; font-size: 13px; margin-top: 3px; }
+    .td-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .td-badge { background: rgba(255,255,255,.12); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 700; }
+    .td-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+    .td-actions a { color: #c9d4ff; font-size: 12px; font-weight: 700; text-decoration: none; }
+    .td-actions a:hover { text-decoration: underline; }
+    .td-close {
+      background: rgba(255,255,255,.12); color: #fff; border: 0; border-radius: 8px;
+      width: 34px; height: 34px; font-size: 20px; line-height: 1; cursor: pointer;
+    }
+    .td-close:hover { background: rgba(255,255,255,.22); }
+    .td-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin: 14px 0 12px 0; }
+    .td-kpi { background: rgba(255,255,255,.08); border-radius: 8px; padding: 8px 10px; }
+    .td-kpi .k { color: #aebcf5; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+    .td-kpi .v { font-size: 16px; font-weight: 800; margin-top: 2px; white-space: nowrap; }
+    .td-tabs { display: flex; gap: 2px; overflow-x: auto; }
+    .td-tab {
+      background: transparent; color: #c9d4ff; border: 0; padding: 10px 14px; font-weight: 800;
+      font-size: 13px; cursor: pointer; border-radius: 8px 8px 0 0; white-space: nowrap; font-family: var(--font);
+    }
+    .td-tab.active { background: var(--page); color: var(--navy); }
+    .td-body { flex: 1 1 auto; overflow-y: auto; padding: 18px 22px 40px 22px; }
+    .td-section { display: none; }
+    .td-section.active { display: block; }
+    .td-section h3 { color: #1d2870; font-size: 15px; margin: 18px 0 8px 0; }
+    .td-section h3:first-child { margin-top: 0; }
+    .td-note { color: var(--muted); font-size: 12px; margin: 4px 0 10px 0; }
+    .td-loading, .td-empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+    .td-error { color: var(--negative); font-size: 13px; padding: 12px 0; }
+    .td-chart-box { position: relative; height: 300px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+    .td-chart-box.small { height: 200px; }
+    .td-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+    .td-pill {
+      border: 1px solid var(--line-input); background: #fff; color: var(--navy); border-radius: 999px;
+      padding: 4px 11px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: var(--font);
+    }
+    .td-pill.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .td-spacer { flex: 1; }
+    .td-panel table.td-table { margin: 0 0 14px 0; font-size: 12px; }
+    .td-panel table.td-table th, .td-panel table.td-table td { padding: 7px 8px; white-space: nowrap; }
+    .td-panel table.td-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .td-panel table.td-table td.left { text-align: left; }
+    .td-panel table.td-table tr.past td { color: #8a94ab; }
+    .td-panel table.td-table tr.next td { background: #eef3ff; font-weight: 800; }
+    .td-tag { display: inline-block; border-radius: 6px; padding: 1px 7px; font-size: 11px; font-weight: 800; }
+    .td-tag.amort { background: #fff1e6; color: #b54708; }
+    .td-tag.juros { background: #eaf1ff; color: #2448c8; }
+    .td-tag.venc { background: #fde8e8; color: #b42318; }
+    .td-tag.other { background: #eef0f4; color: #4b5565; }
+    .td-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+    .td-card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+    .td-card h4 { margin: 0 0 6px 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+    .td-card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 12.5px; }
+    .td-card dt { color: var(--muted); }
+    .td-card dd { margin: 0; font-weight: 700; text-align: right; }
+    .td-more { margin: 4px 0 14px 0; }
+    body.td-lock { overflow: hidden; }
+    @media (max-width: 640px) {
+      .td-head { padding: 14px 14px 0 14px; }
+      .td-body { padding: 14px 12px 40px 12px; }
+      .td-panel .td-title { font-size: 20px; }
+    }
   </style>
 </head>
 
 <body>
+  <div id="td-overlay" class="td-overlay" aria-hidden="true"></div>
+  <aside id="td-panel" class="td-panel" role="dialog" aria-modal="true" aria-labelledby="td-title" aria-hidden="true">
+    <div class="td-head">
+      <div class="td-head-top">
+        <div>
+          <h2 class="td-title" id="td-title"></h2>
+          <div class="td-issuer" id="td-issuer"></div>
+          <div class="td-badges" id="td-badges"></div>
+        </div>
+        <div class="td-actions">
+          <a id="td-anbima" href="#" target="_blank" rel="noopener noreferrer">ANBIMA Data ↗</a>
+          <button class="td-close" id="td-close" type="button" aria-label="Fechar">×</button>
+        </div>
+      </div>
+      <div class="td-kpis" id="td-kpis"></div>
+      <div class="td-tabs" role="tablist">
+        <button class="td-tab active" data-tab="overview" type="button">Visão geral</button>
+        <button class="td-tab" data-tab="history" type="button">Preço / Yield</button>
+        <button class="td-tab" data-tab="trades" type="button">Negócios</button>
+        <button class="td-tab" data-tab="events" type="button">Agenda / Amortização</button>
+        <button class="td-tab" data-tab="chars" type="button">Características</button>
+      </div>
+    </div>
+    <div class="td-body" id="td-body">
+      <section class="td-section active" data-section="overview" id="td-overview"></section>
+      <section class="td-section" data-section="history" id="td-history"></section>
+      <section class="td-section" data-section="trades" id="td-trades"></section>
+      <section class="td-section" data-section="events" id="td-events"></section>
+      <section class="td-section" data-section="chars" id="td-chars"></section>
+    </div>
+  </aside>
   <div class="hero-banner">
     <div class="brand-row">
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -1287,11 +1401,8 @@
     function tickerLink(code, assetType) {
       if (!code) return "";
       const safeCode = String(code).trim().toUpperCase();
-      const baseUrl = String(assetType || "").toLowerCase() === "cri/cra"
-        ? "https://data.anbima.com.br/certificado-de-recebiveis/"
-        : "https://data.anbima.com.br/debentures/";
-      const url = baseUrl + safeCode + "/caracteristicas";
-      return `<a class="ticker-link" href="${url}" target="_blank" rel="noopener noreferrer">${safeCode}</a>`;
+      const type = assetType ? ` data-type="${escapeHtml(String(assetType).toLowerCase())}"` : "";
+      return `<a class="ticker-link" href="#ticker=${encodeURIComponent(safeCode)}" data-ticker="${escapeHtml(safeCode)}"${type} title="Ver detalhes de ${escapeHtml(safeCode)}">${escapeHtml(safeCode)}</a>`;
     }
 
     function escapeHtml(value) {
@@ -2432,6 +2543,438 @@
         loadCvmFilings(false);
       }
     });
+
+    // ---------- Ticker detail panel ----------
+    const tdState = { code: null, type: null, token: 0, detail: null, events: null, charts: {},
+                      histMetric: "rate", histRange: "1Y", tradesShown: 200, histShown: 30 };
+
+    function tdAnbimaUrl(code, assetType) {
+      const base = String(assetType || "").toLowerCase() === "cri/cra"
+        ? "https://data.anbima.com.br/certificado-de-recebiveis/"
+        : "https://data.anbima.com.br/debentures/";
+      return base + code + "/caracteristicas";
+    }
+
+    function tdNum(v, dec) {
+      if (v === null || v === undefined || v === "" || isNaN(Number(v))) return "—";
+      return formatNumberWithThousands(v, dec);
+    }
+
+    function tdPct(v, dec) {
+      if (v === null || v === undefined || v === "" || isNaN(Number(v))) return "—";
+      return formatNumberWithThousands(v, dec) + "%";
+    }
+
+    function tdDate(v) {
+      return v ? formatDateDDMMMYY_EN(v) : "—";
+    }
+
+    function tdMillions(v) {
+      if (v === null || v === undefined) return "—";
+      return formatNumberWithThousands(Number(v) / 1e6, 2);
+    }
+
+    function tdEventTag(name) {
+      const n = String(name || "");
+      const low = n.toLowerCase();
+      let cls = "other";
+      if (low.startsWith("amort")) cls = "amort";
+      else if (low.startsWith("juros")) cls = "juros";
+      else if (low.startsWith("venc") || low.startsWith("resgate")) cls = "venc";
+      return `<span class="td-tag ${cls}">${escapeHtml(n)}</span>`;
+    }
+
+    function tdDestroyCharts() {
+      Object.values(tdState.charts).forEach(c => { try { c.destroy(); } catch (e) {} });
+      tdState.charts = {};
+    }
+
+    function tdSetTab(tab) {
+      document.querySelectorAll("#td-panel .td-tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      document.querySelectorAll("#td-panel .td-section").forEach(s => s.classList.toggle("active", s.dataset.section === tab));
+      document.getElementById("td-body").scrollTop = 0;
+      if (tdState.detail) {
+        if (tab === "history") tdRenderHistory();
+        if (tab === "trades") tdRenderTrades();
+        if (tab === "overview") tdRenderOverview();
+      }
+    }
+
+    function openTickerPanel(code, assetType, fromHistory) {
+      code = String(code || "").trim().toUpperCase();
+      if (!code) return;
+      const token = ++tdState.token;
+      Object.assign(tdState, { code, type: assetType || null, detail: null, events: null,
+                               tradesShown: 200, histShown: 30 });
+      tdDestroyCharts();
+
+      document.getElementById("td-title").textContent = code;
+      document.getElementById("td-issuer").textContent = "";
+      document.getElementById("td-badges").innerHTML = "";
+      document.getElementById("td-kpis").innerHTML = "";
+      document.getElementById("td-anbima").href = tdAnbimaUrl(code, assetType);
+      ["overview", "history", "trades"].forEach(id => {
+        document.getElementById("td-" + id).innerHTML = `<div class="td-loading">Carregando ${code}…</div>`;
+      });
+      ["events", "chars"].forEach(id => {
+        document.getElementById("td-" + id).innerHTML = `<div class="td-loading">Buscando agenda e características no SND…</div>`;
+      });
+      tdSetTab("overview");
+
+      document.getElementById("td-overlay").classList.add("open");
+      const panel = document.getElementById("td-panel");
+      panel.classList.add("open");
+      panel.setAttribute("aria-hidden", "false");
+      document.body.classList.add("td-lock");
+      if (!fromHistory && location.hash !== "#ticker=" + code) {
+        history.pushState({ ticker: code, type: assetType || null }, "", "#ticker=" + code);
+      }
+
+      let eventsRequested = false;
+      if (assetType) { eventsRequested = true; tdLoadEvents(token); }
+
+      fetch("/ticker-detail?code=" + encodeURIComponent(code))
+        .then(r => r.json().then(j => ({ ok: r.ok, j })))
+        .then(({ ok, j }) => {
+          if (token !== tdState.token) return;
+          if (!ok) throw new Error(j.error || "erro");
+          tdState.detail = j;
+          if (!tdState.type && j.info) tdState.type = j.info.asset_type;
+          document.getElementById("td-anbima").href = tdAnbimaUrl(code, tdState.type);
+          tdRenderHeader();
+          const active = document.querySelector("#td-panel .td-tab.active").dataset.tab;
+          tdRenderOverview();
+          if (active === "history") tdRenderHistory();
+          if (active === "trades") tdRenderTrades();
+          if (tdState.events) tdRenderEvents();
+          if (!eventsRequested) tdLoadEvents(token);
+        })
+        .catch(err => {
+          if (token !== tdState.token) return;
+          ["overview", "history", "trades"].forEach(id => {
+            document.getElementById("td-" + id).innerHTML =
+              `<div class="td-error">Não foi possível carregar ${code}: ${escapeHtml(err.message)}</div>`;
+          });
+        });
+    }
+
+    function tdLoadEvents(token) {
+      const type = tdState.type ? "&asset_type=" + encodeURIComponent(tdState.type) : "";
+      fetch("/ticker-events?code=" + encodeURIComponent(tdState.code) + type)
+        .then(r => r.json())
+        .then(j => {
+          if (token !== tdState.token) return;
+          tdState.events = j;
+          tdRenderEvents();
+          if (tdState.detail) tdRenderOverview();
+        })
+        .catch(err => {
+          if (token !== tdState.token) return;
+          tdState.events = { available: false, reason: "Falha ao consultar o SND: " + err.message };
+          tdRenderEvents();
+        });
+    }
+
+    function closeTickerPanel(fromHistory) {
+      tdState.token++;
+      tdDestroyCharts();
+      document.getElementById("td-overlay").classList.remove("open");
+      const panel = document.getElementById("td-panel");
+      panel.classList.remove("open");
+      panel.setAttribute("aria-hidden", "true");
+      document.body.classList.remove("td-lock");
+      if (!fromHistory && location.hash.startsWith("#ticker=")) {
+        history.pushState(null, "", location.pathname + location.search);
+      }
+    }
+
+    function tdRenderHeader() {
+      const d = tdState.detail, info = d.info || {};
+      document.getElementById("td-issuer").textContent = cleanIssuer(info.issuer || "");
+      const badges = [];
+      if (info.asset_type) badges.push(info.asset_type === "cri/cra" ? "CRI/CRA" : "Debênture");
+      if (info.index) badges.push(info.index);
+      if (info.maturity_date) badges.push("Venc. " + tdDate(info.maturity_date));
+      if (info.series) badges.push("Série " + info.series);
+      document.getElementById("td-badges").innerHTML = badges.map(b => `<span class="td-badge">${escapeHtml(b)}</span>`).join("");
+
+      const t = d.trades || {};
+      const lastTradeDay = (t.daily || [])[0];
+      const kpis = [
+        ["Taxa ANBIMA", tdPct(info.last_rate, 4), info.last_date ? tdDate(info.last_date) : ""],
+        ["PU ANBIMA", tdNum(info.last_pu, 6), ""],
+        ["% PU Par", tdPct(info.last_pct_par, 2), ""],
+        ["Duration", info.last_duration != null ? tdNum(info.last_duration, 0) + " du" : "—", ""],
+        ["Último negócio", lastTradeDay ? tdDate(lastTradeDay.date) : "—",
+          lastTradeDay && lastTradeDay.avg_rate != null ? tdPct(lastTradeDay.avg_rate, 4) : ""],
+      ];
+      document.getElementById("td-kpis").innerHTML = kpis.map(([k, v, s]) =>
+        `<div class="td-kpi"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="k" style="text-transform:none">${s}</div>` : ""}</div>`
+      ).join("");
+    }
+
+    function tdSeries(range) {
+      const rows = (tdState.detail.history || {}).rows || [];
+      if (!rows.length || range === "ALL") return rows;
+      const last = new Date(rows[rows.length - 1][0] + "T00:00:00");
+      const months = { "3M": 3, "6M": 6, "1Y": 12, "2Y": 24 }[range] || 12;
+      const start = new Date(last); start.setMonth(start.getMonth() - months);
+      const s = start.toISOString().slice(0, 10);
+      return rows.filter(r => r[0] >= s);
+    }
+
+    function tdLineChart(canvasId, labels, datasets, yTitle, extraScales) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return null;
+      const scales = Object.assign({
+        x: { grid: { display: false }, ticks: { color: "#07124A", maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
+        y: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: !!yTitle, text: yTitle } }
+      }, extraScales || {});
+      const c = new Chart(ctx.getContext("2d"), {
+        data: { labels, datasets },
+        options: {
+          responsive: true, maintainAspectRatio: false, animation: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: { legend: { display: datasets.length > 1, labels: { color: "#07124A" } } },
+          scales
+        }
+      });
+      tdState.charts[canvasId] = c;
+      return c;
+    }
+
+    const TD_METRICS = {
+      rate: { idx: 1, label: "Taxa indicativa (%)", dec: 4 },
+      pct_par: { idx: 3, label: "% PU Par", dec: 2 },
+      pu: { idx: 2, label: "PU (R$)", dec: 6 },
+    };
+
+    function tdRenderOverview() {
+      const el = document.getElementById("td-overview");
+      const d = tdState.detail;
+      if (!d) return;
+      if (tdState.charts["td-ov-chart"]) { tdState.charts["td-ov-chart"].destroy(); delete tdState.charts["td-ov-chart"]; }
+      let html = "";
+
+      const ev = tdState.events;
+      const today = new Date().toISOString().slice(0, 10);
+      if (ev && ev.available && (ev.agenda || []).length) {
+        const next = ev.agenda.filter(e => (e.payment_date || e.event_date) >= today).slice(0, 4);
+        if (next.length) {
+          html += `<h3>Próximos eventos</h3><table class="td-table"><thead><tr><th>Data evento</th><th>Pagamento</th><th>Evento</th><th>Tipo</th><th>Taxa / %</th></tr></thead><tbody>` +
+            next.map(e => `<tr><td>${tdDate(e.event_date)}</td><td>${tdDate(e.payment_date)}</td><td>${tdEventTag(e.event)}</td><td>${escapeHtml(e.remuneration || "")}</td><td class="num">${tdNum(e.rate, 4)}</td></tr>`).join("") +
+            `</tbody></table>`;
+        }
+      } else if (!ev) {
+        html += `<div class="td-note">Carregando próximos eventos…</div>`;
+      }
+
+      const rows = (d.history || {}).rows || [];
+      if (rows.length) {
+        html += `<h3>Taxa indicativa ANBIMA — últimos 12 meses</h3><div class="td-chart-box small"><canvas id="td-ov-chart"></canvas></div>`;
+      }
+
+      const daily = (d.trades || {}).daily || [];
+      if (daily.length) {
+        html += `<h3>Últimos dias negociados (B3)</h3>` + tdDailyTable(daily.slice(0, 8));
+      } else {
+        html += `<h3>Negócios (B3)</h3><div class="td-empty">Sem negócios registrados no período disponível.</div>`;
+      }
+
+      const per = d.summary && d.summary.available ? d.summary.period : null;
+      const row = per && per.rows && per.rows[0];
+      if (row && row.has_trades) {
+        html += `<h3>Resumo ${tdDate(d.summary.window_start)} a ${tdDate(d.summary.window_end)} (consolidado B3)</h3>
+          <table class="td-table"><thead><tr><th>Volume (R$ mm)</th><th>Vol. ex-intra (R$ mm)</th><th>Negócios</th><th>PU médio</th><th>% PU Par</th><th>Taxa média</th><th>Taxa ex-intra</th></tr></thead>
+          <tbody><tr><td class="num">${tdMillions(row.volume)}</td><td class="num">${tdMillions(row.volume_ex_intra)}</td><td class="num">${tdNum(row.trades, 0)}</td>
+          <td class="num">${tdNum(row.pu_avg, 6)}</td><td class="num">${tdPct(row.pct_pu_par, 2)}</td><td class="num">${tdPct(row.rate_avg, 4)}</td><td class="num">${tdPct(row.rate_ex_intra, 4)}</td></tr></tbody></table>`;
+      }
+      el.innerHTML = html || `<div class="td-empty">Sem dados para este ticker.</div>`;
+
+      if (rows.length && el.classList.contains("active")) {
+        const s = tdSeries("1Y");
+        tdLineChart("td-ov-chart", s.map(r => formatDateDDMMMYY_EN(r[0])),
+          [{ type: "line", label: "Taxa", data: s.map(r => r[1]), borderColor: "#245bff", borderWidth: 2, pointRadius: 0, tension: 0.15 }], "");
+      }
+    }
+
+    function tdDailyTable(days) {
+      return `<table class="td-table"><thead><tr><th>Data</th><th>Negócios</th><th>Quantidade</th><th>Volume (R$ mm)</th><th>PU médio</th><th>PU mín</th><th>PU máx</th><th>% PU Par</th><th>Taxa média</th></tr></thead><tbody>` +
+        days.map(x => `<tr><td>${tdDate(x.date)}</td><td class="num">${tdNum(x.n, 0)}</td><td class="num">${tdNum(x.quantity, 0)}</td><td class="num">${tdMillions(x.volume)}</td>
+          <td class="num">${tdNum(x.avg_price, 6)}</td><td class="num">${tdNum(x.min_price, 6)}</td><td class="num">${tdNum(x.max_price, 6)}</td>
+          <td class="num">${tdPct(x.avg_pct_par, 2)}</td><td class="num">${tdPct(x.avg_rate, 4)}</td></tr>`).join("") +
+        `</tbody></table>`;
+    }
+
+    function tdRenderHistory() {
+      const el = document.getElementById("td-history");
+      const d = tdState.detail;
+      if (!d) return;
+      const rows = (d.history || {}).rows || [];
+      if (tdState.charts["td-hist-chart"]) { tdState.charts["td-hist-chart"].destroy(); delete tdState.charts["td-hist-chart"]; }
+      if (!rows.length) {
+        el.innerHTML = `<div class="td-empty">Sem histórico ANBIMA para este ticker.</div>`;
+        return;
+      }
+      const m = TD_METRICS[tdState.histMetric];
+      const pills = (items, cur, attr) => items.map(([k, label]) =>
+        `<button type="button" class="td-pill ${k === cur ? "active" : ""}" data-${attr}="${k}">${label}</button>`).join("");
+      const recent = rows.slice().reverse();
+      el.innerHTML = `
+        <div class="td-toolbar">
+          ${pills([["rate", "Taxa"], ["pct_par", "% PU Par"], ["pu", "PU"]], tdState.histMetric, "metric")}
+          <span class="td-spacer"></span>
+          ${pills([["3M", "3M"], ["6M", "6M"], ["1Y", "1A"], ["2Y", "2A"], ["ALL", "Tudo"]], tdState.histRange, "range")}
+        </div>
+        <div class="td-chart-box"><canvas id="td-hist-chart"></canvas></div>
+        <div class="td-note">Fonte: ANBIMA (preços indicativos), ${tdDate(rows[0][0])} a ${tdDate(rows[rows.length - 1][0])} · ${rows.length} observações.</div>
+        <h3>Histórico diário</h3>
+        <table class="td-table"><thead><tr><th>Data</th><th>Taxa indicativa</th><th>PU</th><th>% PU Par</th><th>PU Par</th><th>Duration (du)</th></tr></thead><tbody>
+        ${recent.slice(0, tdState.histShown).map(r => `<tr><td>${tdDate(r[0])}</td><td class="num">${tdPct(r[1], 4)}</td><td class="num">${tdNum(r[2], 6)}</td>
+          <td class="num">${tdPct(r[3], 4)}</td><td class="num">${r[2] && r[3] ? tdNum(r[2] * 100 / r[3], 6) : "—"}</td><td class="num">${tdNum(r[4], 0)}</td></tr>`).join("")}
+        </tbody></table>
+        ${recent.length > tdState.histShown ? `<div class="td-more"><button type="button" class="td-pill" data-hist-more="1">Mostrar mais (${recent.length - tdState.histShown} restantes)</button></div>` : ""}`;
+
+      el.querySelectorAll("[data-metric]").forEach(b => b.onclick = () => { tdState.histMetric = b.dataset.metric; tdRenderHistory(); });
+      el.querySelectorAll("[data-range]").forEach(b => b.onclick = () => { tdState.histRange = b.dataset.range; tdRenderHistory(); });
+      const more = el.querySelector("[data-hist-more]");
+      if (more) more.onclick = () => { tdState.histShown += 120; tdRenderHistory(); };
+
+      const s = tdSeries(tdState.histRange).filter(r => r[m.idx] !== null && r[m.idx] !== undefined);
+      const datasets = [{ type: "line", label: m.label, data: s.map(r => r[m.idx]), borderColor: "#245bff",
+                          backgroundColor: "rgba(36,91,255,.08)", fill: true, borderWidth: 2, pointRadius: 0, tension: 0.12 }];
+      // Overlay B3 daily average (same unit) for rate and % PU Par.
+      const daily = (d.trades || {}).daily || [];
+      const key = tdState.histMetric === "rate" ? "avg_rate" : (tdState.histMetric === "pct_par" ? "avg_pct_par" : "avg_price");
+      if (daily.length && s.length) {
+        const byDate = {};
+        daily.forEach(x => { if (x[key] != null) byDate[x.date] = x[key]; });
+        const pts = s.map(r => byDate[r[0]] !== undefined ? byDate[r[0]] : null);
+        if (pts.some(v => v !== null)) {
+          datasets.push({ type: "line", label: "Média B3 do dia", data: pts, showLine: false, pointRadius: 3.5,
+                          pointBackgroundColor: "#e5484d", borderColor: "#e5484d" });
+        }
+      }
+      tdLineChart("td-hist-chart", s.map(r => formatDateDDMMMYY_EN(r[0])), datasets, m.label);
+    }
+
+    function tdRenderTrades() {
+      const el = document.getElementById("td-trades");
+      const d = tdState.detail;
+      if (!d) return;
+      if (tdState.charts["td-trades-chart"]) { tdState.charts["td-trades-chart"].destroy(); delete tdState.charts["td-trades-chart"]; }
+      const t = d.trades || {};
+      const daily = t.daily || [];
+      if (!daily.length) {
+        el.innerHTML = `<div class="td-empty">Sem negócios na B3 no período disponível.</div>`;
+        return;
+      }
+      const sourceNote = t.source === "b3_by_code"
+        ? `Fonte: B3 (negócio a negócio, confirmados) · ${tdDate(t.first_date)} a ${tdDate(t.last_date)} · ${tdNum(t.total, 0)} negócios.`
+        : `Fonte: B3 — últimos ${daily.length} dia(s) com negócios. O histórico completo por ticker passa a aparecer após a próxima execução do job da B3.`;
+      const trades = t.rows || [];
+      el.innerHTML = `
+        <div class="td-note">${sourceNote}${t.truncated ? " Exibindo os negócios mais recentes." : ""}</div>
+        <div class="td-chart-box"><canvas id="td-trades-chart"></canvas></div>
+        <h3>Por dia</h3>
+        ${tdDailyTable(daily)}
+        <h3>Negócio a negócio</h3>
+        <table class="td-table"><thead><tr><th>Data</th><th>Hora</th><th>Quantidade</th><th>PU</th><th>% PU Par</th><th>Taxa</th><th>Volume (R$)</th><th>Liquidação</th><th>Origem</th><th>Cód. negócio</th></tr></thead><tbody>
+        ${trades.slice(0, tdState.tradesShown).map(x => `<tr><td>${tdDate(x.date)}</td><td>${escapeHtml(x.time || "")}</td><td class="num">${tdNum(x.quantity, 0)}</td>
+          <td class="num">${tdNum(x.price, 6)}</td><td class="num">${tdPct(x.pct_par, 2)}</td><td class="num">${tdPct(x.rate, 4)}</td>
+          <td class="num">${tdNum(x.volume, 2)}</td><td>${tdDate(x.settlement)}</td><td class="left">${escapeHtml(x.origin || "")}</td><td>${escapeHtml(x.id || "")}</td></tr>`).join("")}
+        </tbody></table>
+        ${trades.length > tdState.tradesShown ? `<div class="td-more"><button type="button" class="td-pill" data-trades-more="1">Mostrar mais (${trades.length - tdState.tradesShown} restantes)</button></div>` : ""}`;
+      const more = el.querySelector("[data-trades-more]");
+      if (more) more.onclick = () => { tdState.tradesShown += 500; tdRenderTrades(); };
+
+      const asc = daily.slice().reverse();
+      tdLineChart("td-trades-chart", asc.map(x => formatDateDDMMMYY_EN(x.date)), [
+        { type: "bar", label: "Volume (R$ mm)", data: asc.map(x => x.volume / 1e6), backgroundColor: "rgba(36,91,255,.55)", yAxisID: "y", order: 2 },
+        { type: "line", label: "Taxa média (%)", data: asc.map(x => x.avg_rate), borderColor: "#e5484d", backgroundColor: "#e5484d",
+          borderWidth: 2, pointRadius: 2, tension: 0.1, yAxisID: "y1", order: 1, spanGaps: true },
+      ], "Volume (R$ mm)", {
+        y1: { position: "right", grid: { display: false }, ticks: { color: "#07124A" }, title: { display: true, text: "Taxa (%)" } }
+      });
+    }
+
+    function tdRenderEvents() {
+      const evEl = document.getElementById("td-events");
+      const chEl = document.getElementById("td-chars");
+      const ev = tdState.events;
+      if (!ev) return;
+      if (!ev.available) {
+        const msg = escapeHtml(ev.reason || "Agenda não encontrada no SND para este ticker.");
+        evEl.innerHTML = `<div class="td-empty">${msg}</div>`;
+        chEl.innerHTML = `<div class="td-empty">${msg}</div>`;
+        return;
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const agenda = ev.agenda || [];
+      let nextMarked = false;
+      const amort = agenda.filter(e => /^amort/i.test(e.event || ""));
+      let html = `<div class="td-note">Fonte: SND / ANBIMA (debentures.com.br). Taxa/% de amortização conforme o critério informado (ex.: VNA VAR/UNIF = % do valor nominal atualizado).</div>`;
+      html += `<h3>Agenda de eventos futuros${amort.length ? ` · ${amort.length} amortizações` : ""}</h3>`;
+      if (agenda.length) {
+        html += `<table class="td-table"><thead><tr><th>Data evento</th><th>Pagamento</th><th>Evento</th><th>Tipo / critério</th><th>Taxa / %</th></tr></thead><tbody>` +
+          agenda.map(e => {
+            const d = e.payment_date || e.event_date || "";
+            let cls = d < today ? "past" : "";
+            if (!cls && !nextMarked) { cls = "next"; nextMarked = true; }
+            return `<tr class="${cls}"><td>${tdDate(e.event_date)}</td><td>${tdDate(e.payment_date)}</td><td>${tdEventTag(e.event)}</td><td>${escapeHtml(e.remuneration || "")}</td><td class="num">${tdNum(e.rate, 4)}</td></tr>`;
+          }).join("") + `</tbody></table>`;
+      } else {
+        html += `<div class="td-empty">Nenhum evento futuro informado.</div>`;
+      }
+      const paid = ev.paid || [];
+      html += `<h3>Eventos pagos (PU de evento)</h3>`;
+      if (paid.length) {
+        html += `<table class="td-table"><thead><tr><th>Pagamento</th><th>Evento</th><th>PU do evento (R$)</th><th>Situação</th><th>Liquidação</th></tr></thead><tbody>` +
+          paid.map(e => `<tr><td>${tdDate(e.payment_date)}</td><td>${tdEventTag(e.event)}</td><td class="num">${tdNum(e.pu_event, 6)}</td><td>${escapeHtml(e.status || "")}</td><td>${escapeHtml(e.settlement || "")}</td></tr>`).join("") +
+          `</tbody></table>`;
+      } else {
+        html += `<div class="td-empty">Nenhum evento pago registrado.</div>`;
+      }
+      if ((ev.errors || []).length) html += `<div class="td-note">Parte dos dados não carregou: ${escapeHtml(ev.errors.join("; "))}</div>`;
+      evEl.innerHTML = html;
+
+      const sections = ev.characteristics || [];
+      if (!sections.length) {
+        chEl.innerHTML = `<div class="td-empty">Características não encontradas no SND.</div>`;
+        return;
+      }
+      chEl.innerHTML = `<div class="td-note">Fonte: SND / ANBIMA (debentures.com.br).</div><div class="td-grid2">` +
+        sections.map(s => {
+          const body = (s.fields && s.fields.length)
+            ? `<dl>${s.fields.map(([k, v]) => `<dt>${escapeHtml(k.replace(/[:\s]+$/, "").replace(/:\s*:/, ":"))}</dt><dd>${escapeHtml(v || "—")}</dd>`).join("")}</dl>`
+            : `<div style="font-weight:700;font-size:12.5px">${escapeHtml(s.text || "—")}</div>`;
+          return `<div class="td-card"><h4>${escapeHtml(s.label)}</h4>${body}</div>`;
+        }).join("") + `</div>`;
+    }
+
+    document.addEventListener("click", function(e) {
+      const a = e.target.closest && e.target.closest("a.ticker-link[data-ticker]");
+      if (a) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return; // new tab keeps working via #ticker=
+        e.preventDefault();
+        openTickerPanel(a.dataset.ticker, a.dataset.type || null);
+        return;
+      }
+      const tab = e.target.closest && e.target.closest("#td-panel .td-tab");
+      if (tab) tdSetTab(tab.dataset.tab);
+    });
+    document.getElementById("td-close").addEventListener("click", () => closeTickerPanel(false));
+    document.getElementById("td-overlay").addEventListener("click", () => closeTickerPanel(false));
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && document.getElementById("td-panel").classList.contains("open")) closeTickerPanel(false);
+    });
+    function tdFromHash() {
+      const m = /^#ticker=([A-Za-z0-9]{3,16})$/.exec(location.hash);
+      if (m) openTickerPanel(m[1], null, true);
+      else if (document.getElementById("td-panel").classList.contains("open")) closeTickerPanel(true);
+    }
+    window.addEventListener("popstate", tdFromHash);
+    tdFromHash();
 </script>
 </body>
 </html>

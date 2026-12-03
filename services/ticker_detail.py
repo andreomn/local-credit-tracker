@@ -97,6 +97,20 @@ def _history_rows(points):
     return rows
 
 
+def _last_value(points, key):
+    """(value, date) of the most recent point where `key` is filled."""
+    for p in reversed(points):
+        v = _num(p.get(key))
+        if v is not None:
+            return v, p.get("date")
+    return None, None
+
+
+def _iso_date(value):
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(value or "").strip())
+    return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else value
+
+
 def _identification(code, asset_type, points):
     last = points[-1] if points else {}
     issuer = last.get("issuer")
@@ -105,22 +119,27 @@ def _identification(code, asset_type, points):
         issuer = legacy.issuer_display_name(issuer, idx) if issuer and hasattr(legacy, "issuer_display_name") else issuer
     except Exception:
         pass
-    pu, pct = _num(last.get("pu")), _num(last.get("brl_cents"))
+    rate, rate_date = _last_value(points, "taxa_indicativa")
+    pu, pu_date = _last_value(points, "pu")
+    pct, _ = _last_value(points, "brl_cents")
+    duration, _ = _last_value(points, "duration")
     pu_par = (pu * 100.0 / pct) if pu and pct else None
     return {
         "code": code,
         "asset_type": asset_type,
         "issuer": legacy.clean_issuer_py(issuer) if issuer else None,
         "index": last.get("index"),
-        "maturity_date": last.get("maturity_date"),
+        "maturity_date": _iso_date(last.get("maturity_date")),
         "series": last.get("series"),
         "issuance": last.get("issuance"),
         "last_date": last.get("date"),
-        "last_rate": _num(last.get("taxa_indicativa")),
+        "last_rate": rate,
+        "last_rate_date": rate_date,
         "last_pu": pu,
+        "last_pu_date": pu_date,
         "last_pct_par": pct,
         "last_pu_par": pu_par,
-        "last_duration": _num(last.get("duration")),
+        "last_duration": duration,
         "first_date": points[0].get("date") if points else None,
     }
 

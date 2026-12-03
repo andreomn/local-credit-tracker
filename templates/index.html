@@ -2694,17 +2694,19 @@
       const badges = [];
       if (info.asset_type) badges.push(info.asset_type === "cri/cra" ? "CRI/CRA" : "Debênture");
       if (info.index) badges.push(info.index);
-      if (info.maturity_date) badges.push("Venc. " + tdDate(info.maturity_date));
+      if (info.maturity_date && info.last_duration != null) badges.push("Venc. " + tdDate(info.maturity_date));
       if (info.series) badges.push("Série " + info.series);
       document.getElementById("td-badges").innerHTML = badges.map(b => `<span class="td-badge">${escapeHtml(b)}</span>`).join("");
 
       const t = d.trades || {};
       const lastTradeDay = (t.daily || [])[0];
       const kpis = [
-        ["Taxa ANBIMA", tdPct(info.last_rate, 4), info.last_date ? tdDate(info.last_date) : ""],
-        ["PU ANBIMA", tdNum(info.last_pu, 6), ""],
-        ["% PU Par", tdPct(info.last_pct_par, 2), ""],
-        ["Duration", info.last_duration != null ? tdNum(info.last_duration, 0) + " du" : "—", ""],
+        ["Taxa ANBIMA", tdPct(info.last_rate, 4), info.last_rate_date ? tdDate(info.last_rate_date) : ""],
+        ["PU ANBIMA", tdNum(info.last_pu, 6), info.last_pu_date ? tdDate(info.last_pu_date) : ""],
+        ["% PU Par", tdPct(info.last_pct_par, 2), info.last_pu_par ? "PU Par " + tdNum(info.last_pu_par, 2) : ""],
+        info.last_duration != null
+          ? ["Duration", tdNum(info.last_duration, 0) + " du", ""]
+          : ["Vencimento", tdDate(info.maturity_date), ""],
         ["Último negócio", lastTradeDay ? tdDate(lastTradeDay.date) : "—",
           lastTradeDay && lastTradeDay.avg_rate != null ? tdPct(lastTradeDay.avg_rate, 4) : ""],
       ];

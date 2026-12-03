@@ -54,6 +54,9 @@ class TickerDetailRouteTest(unittest.TestCase):
                 {"date": "2026-11-25", "issuer": "HAPVIDA PARTICIPACOES E INVESTIMENTOS S.A.", "index": "DI+",
                  "maturity_date": "2032-05-16", "taxa_indicativa": 1.31, "pu": 697.0, "brl_cents": 99.4,
                  "type": "debenture"},
+                {"date": "2026-11-27", "issuer": "HAPVIDA PARTICIPACOES E INVESTIMENTOS S.A.", "index": "DI+",
+                 "maturity_date": "16/05/2032", "taxa_indicativa": None, "pu": 699.0, "brl_cents": 99.6,
+                 "type": "debenture"},
             ]
         }
         by_code = job.build_trades_by_code(with_instrument(ts.HISTORICO))
@@ -78,14 +81,16 @@ class TickerDetailRouteTest(unittest.TestCase):
         d = r.get_json()
         self.assertEqual(d["info"]["code"], "HAPV19")
         self.assertEqual(d["info"]["asset_type"], "debenture")
-        self.assertEqual(d["info"]["last_date"], "2026-11-26")
-        self.assertAlmostEqual(d["info"]["last_pu_par"], 698.0 * 100 / 99.5)
-        self.assertEqual([row[0] for row in d["history"]["rows"]], ["2026-11-25", "2026-11-26"])
+        self.assertEqual(d["info"]["last_date"], "2026-11-27")
+        self.assertEqual((d["info"]["last_rate"], d["info"]["last_rate_date"]), (1.30, "2026-11-26"))
+        self.assertEqual(d["info"]["maturity_date"], "2032-05-16")
+        self.assertAlmostEqual(d["info"]["last_pu_par"], 699.0 * 100 / 99.6)
+        self.assertEqual([row[0] for row in d["history"]["rows"]], ["2026-11-25", "2026-11-26", "2026-11-27"])
 
         t = d["trades"]
         self.assertEqual(t["source"], "b3_by_code")
         self.assertEqual(t["total"], 4)
-        par = 698.0 * 100 / 99.5  # PU Par of 26/11 used for 27/11 trades
+        par = 699.0 * 100 / 99.6  # PU Par of the same day (27/11)
         self.assertAlmostEqual(t["rows"][0]["pct_par"], 699.112266 / par * 100)
         day = t["daily"][0]
         self.assertEqual((day["date"], day["n"], day["quantity"]), (ts.DAY, 4, 3566))

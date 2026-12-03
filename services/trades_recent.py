@@ -85,7 +85,7 @@ def parse_trades_recent_index(data):
     }
 
 
-def load_trades_recent():
+def load_trades_recent(force=False):
     """
     Loads trades-recent.json with the same in-memory cache policy as the rest of
     the app. Returns None when the file is missing/incompatible (caller falls back).
@@ -95,14 +95,14 @@ def load_trades_recent():
     if not TRADES_RECENT_ENABLED:
         return None
 
-    if _cache is not None and legacy.is_cache_valid(_last_load_time):
+    if not force and _cache is not None and legacy.is_cache_valid(_last_load_time):
         return _cache
 
     with _lock:
-        if _cache is not None and legacy.is_cache_valid(_last_load_time):
+        if not force and _cache is not None and legacy.is_cache_valid(_last_load_time):
             return _cache
 
-        if _cache is None and _missing_since and time.time() - _missing_since < MISSING_RETRY_SECONDS:
+        if not force and _cache is None and _missing_since and time.time() - _missing_since < MISSING_RETRY_SECONDS:
             return None
 
         now = time.time()

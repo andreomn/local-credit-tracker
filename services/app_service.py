@@ -158,21 +158,30 @@ def ensure_cvm_company_list():
         return _cvm_company_list_cache
 
 
+# Ligado por services/warmup.py depois do primeiro aquecimento: a partir daí
+# um thread em segundo plano renova os caches, e nenhum pedido espera recarga.
+BACKGROUND_REFRESH_ACTIVE = False
+
+
 def is_cache_valid(last_load_time):
     """Retorna True se o cache em memória ainda é válido."""
-    if CACHE_SECONDS == 0:
+    if CACHE_SECONDS == 0 or BACKGROUND_REFRESH_ACTIVE:
         return True
 
     return time.time() - last_load_time < CACHE_SECONDS
 
 
-def load_history(asset_class="debenture"):
+def load_history(asset_class="debenture", force=False):
     """Carrega o JSON consolidado do GCS, com cache em memória."""
     global _history_cache, _last_load_time, _history_cache_cricra, _last_load_time_cricra
 
     is_cricra = asset_class == "cricra"
+    # Debêntures e CRI/CRA vêm do mesmo arquivo; ele é separado por "type" abaixo.
+    blob_name = get_history_blob_name()
 
-    if is_cricra:
+    if force:
+        pass
+    elif is_cricra:
         if _history_cache_cricra is not None and is_cache_valid(_last_load_time_cricra):
             print("Usando histórico ANBIMA CRI/CRA do cache em memória...")
             return _history_cache_cricra
@@ -184,7 +193,9 @@ def load_history(asset_class="debenture"):
         blob_name = get_history_blob_name()
 
     with _history_cache_lock:
-        if is_cricra:
+        if force:
+            pass
+        elif is_cricra:
             if _history_cache_cricra is not None and is_cache_valid(_last_load_time_cricra):
                 print("Usando histórico ANBIMA CRI/CRA do cache em memória...")
                 return _history_cache_cricra
@@ -200,11 +211,12 @@ def load_history(asset_class="debenture"):
 
         print(f"Carregando histórico de gs://{GCS_BUCKET_NAME}/{blob_name}...")
         t0 = time.time()
-        text = blob.download_as_text(encoding="utf-8")
-        print(f"Download histórico ANBIMA concluído em {time.time() - t0:.1f}s | tamanho={len(text)/1024/1024:.1f} MB")
+        raw = blob.download_as_bytes()
+        print(f"Download histórico ANBIMA concluído em {time.time() - t0:.1f}s | tamanho={len(raw)/1024/1024:.1f} MB")
 
         t1 = time.time()
-        full_data = json.loads(text)
+        full_data = json.loads(raw)
+        del raw  # libera o texto antes de montar os dicionários (menor pico de memória)
         print(f"JSON histórico ANBIMA parseado em {time.time() - t1:.1f}s")
 
         debenture_data = {
@@ -229,16 +241,16 @@ def load_history(asset_class="debenture"):
         return _history_cache
 
 
-def load_volume_map():
+def load_volume_map(force=False):
     """Carrega o CSV de debêntures do GCS e monta mapa {CODIGO: volume_emissao_original}."""
     global _volume_cache, _volume_last_load_time
 
-    if _volume_cache is not None and is_cache_valid(_volume_last_load_time):
+    if not force and _volume_cache is not None and is_cache_valid(_volume_last_load_time):
         print("Usando CSV de volumes do cache em memória...")
         return _volume_cache
 
     with _volume_cache_lock:
-        if _volume_cache is not None and is_cache_valid(_volume_last_load_time):
+        if not force and _volume_cache is not None and is_cache_valid(_volume_last_load_time):
             print("Usando CSV de volumes do cache em memória...")
             return _volume_cache
 
@@ -736,6 +748,60 @@ def load_trades_for_code(code: str):
     return extract_trades_for_codes({safe_code})
 
 
+# ---------------------------------------------------------------------------
+# Índice de emissores
+# ---------------------------------------------------------------------------
+# A busca por emissor normalizava o nome de cada ponto do histórico a cada
+# pesquisa (centenas de milhares de pontos). O índice guarda, para cada nome de
+# emissor distinto, o nome normalizado e os tickers em que aparece; as funções
+# abaixo usam o índice quando ele foi montado para o histórico atual e devolvem
+# exatamente o mesmo resultado da varredura completa.
+
+_issuer_index = {}
+_issuer_index_lock = threading.Lock()
+
+
+class _IssuerIndex:
+    def __init__(self, hist):
+        self.hist_id = id(hist)
+        self.norm_by_raw = {}
+        codes_by_raw = {}
+        for code, series in hist.items():
+            for p in series:
+                raw = p.get("issuer")
+                codes = codes_by_raw.get(raw)
+                if codes is None:
+                    self.norm_by_raw[raw] = normalize_text_search(raw)
+                    codes = codes_by_raw[raw] = {}
+                codes[code] = True
+        self.codes_by_raw = {raw: list(codes) for raw, codes in codes_by_raw.items()}
+        self.issuers = sorted({c for c in (clean_issuer_py(r) for r in self.norm_by_raw) if c})
+
+    def matching_raws(self, q_norm):
+        return {raw for raw, norm in self.norm_by_raw.items() if norm and q_norm in norm}
+
+
+def get_issuer_index(asset_class="debenture", hist=None, build=False):
+    """Índice do histórico atual; None se ainda não existe (e build=False)."""
+    key = "cricra" if asset_class == "cricra" else "debenture"
+    hist = hist if hist is not None else load_history(asset_class=key)
+    idx = _issuer_index.get(key)
+    if idx is not None and idx.hist_id == id(hist):
+        return idx
+    if not build:
+        return None
+    t0 = time.time()
+    try:
+        idx = _IssuerIndex(hist)
+    except Exception as e:
+        print(f"Índice de emissores ({key}) não montado: {e}")
+        return None
+    with _issuer_index_lock:
+        _issuer_index[key] = idx
+    print(f"Índice de emissores ({key}) montado em {time.time() - t0:.1f}s: {len(idx.norm_by_raw)} nomes")
+    return idx
+
+
 def find_codes_for_issuer(issuer_query: str):
     """
     Retorna todos os tickers cujo emissor bate com a busca informada.
@@ -751,6 +817,14 @@ def find_codes_for_issuer(issuer_query: str):
 
     histories = [load_history(asset_class="debenture"), load_history(asset_class="cricra")]
     codes = set()
+
+    indexes = [get_issuer_index(k, hist=h) for k, h in zip(("debenture", "cricra"), histories)]
+    if all(indexes):
+        for idx in indexes:
+            for raw in idx.matching_raws(q_norm):
+                for code in idx.codes_by_raw[raw]:
+                    codes.add((code or "").strip().upper())
+        return sorted(c for c in codes if c)
 
     for hist in histories:
         for code, series in hist.items():
@@ -832,7 +906,7 @@ def filter_recent_identified_trades(rows):
     return deduped, latest_date_str
 
 
-def build_latest_rows(limit=None, asset_class="debenture"):
+def build_latest_rows(limit=None, asset_class="debenture", force=False):
     """
     Monta linhas consolidadas para a última data disponível, por ticker/indexador.
     Usado nas tabelas Top 30 e na aba All Data.
@@ -840,7 +914,7 @@ def build_latest_rows(limit=None, asset_class="debenture"):
     cache_key = (asset_class or "debenture").strip().lower()
     with _latest_rows_cache_lock:
         cached = _latest_rows_cache.get(cache_key)
-        if cached and is_cache_valid(cached["loaded_at"]):
+        if cached and not force and is_cache_valid(cached["loaded_at"]):
             rows = list(cached["rows"])
             latest_date_str = cached["latest_date_str"]
             if limit is not None:
@@ -968,11 +1042,26 @@ def issuers_route():
         if cached and is_cache_valid(cached["loaded_at"]):
             return jsonify(cached["issuers"])
 
-    histories = (
-        [load_history(asset_class="debenture"), load_history(asset_class="cricra")]
-        if asset_class == "trades"
-        else [load_history(asset_class=asset_class)]
-    )
+    sorted_issuers = compute_issuers(asset_class)
+    with _issuers_cache_lock:
+        _issuers_cache[asset_class] = {
+            "loaded_at": time.time(),
+            "issuers": sorted_issuers,
+        }
+
+    return jsonify(sorted_issuers)
+
+
+def compute_issuers(asset_class):
+    keys = ["debenture", "cricra"] if asset_class == "trades" else [asset_class]
+    histories = [load_history(asset_class=k) for k in keys]
+
+    indexes = [get_issuer_index(k, hist=h) for k, h in zip(keys, histories)]
+    if all(indexes):
+        issuers = set()
+        for idx in indexes:
+            issuers.update(idx.issuers)
+        return sorted(issuers)
 
     issuers = set()
 
@@ -983,14 +1072,7 @@ def issuers_route():
                 if issuer:
                     issuers.add(issuer)
 
-    sorted_issuers = sorted(issuers)
-    with _issuers_cache_lock:
-        _issuers_cache[asset_class] = {
-            "loaded_at": time.time(),
-            "issuers": sorted_issuers,
-        }
-
-    return jsonify(sorted_issuers)
+    return sorted(issuers)
 
 
 @app.route("/issuer-data")
@@ -1004,6 +1086,26 @@ def issuer_data_route():
 
     q_norm = normalize_text_search(issuer_query)
     rows = []
+
+    idx = get_issuer_index(asset_class, hist=hist)
+    if idx is not None:
+        raws = idx.matching_raws(q_norm)
+        codes = []
+        for raw in raws:
+            for code in idx.codes_by_raw[raw]:
+                if code not in codes:
+                    codes.append(code)
+        for code in codes:
+            for p in hist.get(code, []):
+                issuer = p.get("issuer")
+                if issuer not in raws:
+                    continue
+                row = dict(p)
+                row["code"] = code
+                row["issuer"] = clean_issuer_py(issuer)
+                rows.append(row)
+        rows.sort(key=lambda x: ((x.get("code") or ""), (x.get("date") or "")))
+        return jsonify(rows)
 
     for code, series in hist.items():
         for p in series:

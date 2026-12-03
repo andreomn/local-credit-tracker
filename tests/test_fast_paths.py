@@ -132,6 +132,53 @@ class FastPathsTest(unittest.TestCase):
         self.assertTrue(warmup.is_ready())
         warmup._state["started_at"] = None
 
+    def test_refresh_endpoint_single_flight_and_rate_limit(self):
+        orig_tr = warmup.trades_recent.load_trades_recent
+        warmup.trades_recent.load_trades_recent = lambda force=False: None
+        try:
+            warmup._ready.clear()
+            app_service.BACKGROUND_REFRESH_ACTIVE = False
+            self.assertEqual(self.client.post("/internal/refresh").get_json()["result"], "not_warm")
+            self.assertEqual(self.client.get("/internal/refresh").status_code, 405)  # POST only
+
+            warmup._ready.set()
+            app_service.BACKGROUND_REFRESH_ACTIVE = True
+            warmup._state["loaded_at"] = 0
+            r = self.client.post("/internal/refresh")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_json()["result"], "ok")
+            self.assertEqual(self.client.post("/internal/refresh").get_json()["result"], "recent")
+
+            warmup._state["loaded_at"] = 0
+            warmup._refresh_lock.acquire()
+            try:
+                self.assertEqual(warmup.refresh_now(), "busy")
+            finally:
+                warmup._refresh_lock.release()
+        finally:
+            warmup.trades_recent.load_trades_recent = orig_tr
+            warmup._ready.clear()
+            warmup._state["loaded_at"] = None
+
+    def test_safety_net_starts_refresh_when_stale(self):
+        started = []
+        orig = warmup.refresh_now
+        warmup.refresh_now = lambda *a, **k: started.append(1)
+        try:
+            warmup._state["loaded_at"] = 1  # very old
+            warmup.maybe_refresh_in_background()
+            import time as _t
+            _t.sleep(0.2)
+            self.assertEqual(started, [1])
+            started.clear()
+            warmup._state["loaded_at"] = _t.time()
+            warmup.maybe_refresh_in_background()
+            _t.sleep(0.1)
+            self.assertEqual(started, [])
+        finally:
+            warmup.refresh_now = orig
+            warmup._state["loaded_at"] = None
+
     def test_background_refresh_flag_keeps_caches_valid(self):
         self.assertFalse(app_service.is_cache_valid(0))
         app_service.BACKGROUND_REFRESH_ACTIVE = True
@@ -143,6 +190,57 @@ class FastPathsTest(unittest.TestCase):
         rows2, _ = app_service.build_latest_rows(asset_class="debenture", force=True)
         self.assertEqual(rows1, rows2)
         self.assertEqual(a, self.client.get("/tables?asset_class=debenture").get_json())
+
+
+class RealLoadersTest(unittest.TestCase):
+    """Runs the real load_history / load_volume_map (GCS replaced by fakes), incl. force=True."""
+
+    def setUp(self):
+        import json as _json
+        hist = make_hist(5, "debenture", n_codes=20)
+        hist.update(make_hist(6, "cri/cra", n_codes=10))
+        self.payload = _json.dumps(hist).encode("utf-8")
+        payload = self.payload
+        calls = self.calls = []
+
+        class Blob:
+            def __init__(self, name):
+                self.name = name
+
+            def download_as_bytes(self):
+                calls.append(self.name)
+                return payload
+
+            def download_as_text(self, encoding="utf-8"):
+                calls.append(self.name)
+                return "Código;Volume Emissão\nD0001;1000\n"
+
+        class Client:
+            def bucket(self, _name):
+                return type("B", (), {"blob": lambda s, n: Blob(n)})()
+
+        self._orig_client = app_service.storage.Client
+        app_service.storage.Client = Client
+
+    def tearDown(self):
+        app_service.storage.Client = self._orig_client
+        app_service._history_cache = None
+        app_service._history_cache_cricra = None
+        app_service._volume_cache = None
+        app_service.BACKGROUND_REFRESH_ACTIVE = False
+
+    def test_force_reload_works_and_swaps_objects(self):
+        load_history = app_service.__dict__["load_history"]
+        if getattr(load_history, "__module__", "") != app_service.__name__:
+            self.skipTest("load_history replaced by another test")
+        h1 = app_service.load_history(asset_class="debenture", force=True)
+        c1 = app_service.load_history(asset_class="cricra")
+        self.assertTrue(h1 and c1)
+        h2 = app_service.load_history(asset_class="debenture", force=True)
+        self.assertIsNot(h1, h2)
+        self.assertEqual(h1, h2)
+        self.assertEqual(app_service.load_volume_map(force=True), {"D0001": "1000"})
+        self.assertEqual(len([c for c in self.calls if c.endswith(".json")]), 2)
 
 
 if __name__ == "__main__":

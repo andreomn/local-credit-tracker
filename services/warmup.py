@@ -11,11 +11,16 @@ Now, as soon as the container starts:
      (tables, issuer lists, issuer index, B3 trades index);
   2. /healthz answers 200 only after that (used as the Cloud Run startup probe,
      so traffic is routed to an instance only when it is warm);
-  3. the same thread reloads everything every CACHE_SECONDS and swaps it in,
-     while requests keep being answered from the previous copy.
+  3. caches are refreshed by POST /internal/refresh (Cloud Scheduler, every
+     2 h). The reload runs inside that request, so it gets CPU even with
+     "CPU only during requests" billing, while other requests keep being
+     answered from the previous copy. If no refresh happens for MAX_STALE_SECONDS
+     (scheduler missing or failing), the next visitor's request starts one in
+     the background instead.
 
 Nothing here changes what any endpoint returns.
 """
+import gc
 import os
 import threading
 import time
@@ -24,12 +29,14 @@ from . import app_service as legacy
 from . import trades_recent
 
 WARMUP_MAX_SECONDS = int(os.environ.get("WARMUP_MAX_SECONDS", "150"))
-REFRESH_SECONDS = int(os.environ.get("CACHE_REFRESH_SECONDS", str(legacy.CACHE_SECONDS)))
+MAX_STALE_SECONDS = int(os.environ.get("CACHE_MAX_STALE_SECONDS", str(int(legacy.CACHE_SECONDS * 1.5))))
+MIN_REFRESH_INTERVAL = int(os.environ.get("CACHE_MIN_REFRESH_INTERVAL", "600"))
 
-_state = {"started_at": None, "ready_at": None, "last_refresh": None, "errors": []}
+_state = {"started_at": None, "ready_at": None, "loaded_at": None, "last_refresh": None, "errors": []}
 _ready = threading.Event()
 _started = False
 _start_lock = threading.Lock()
+_refresh_lock = threading.Lock()
 
 
 def _step(name, fn):
@@ -77,17 +84,44 @@ def _run():
     _ready.set()
     if not ok:
         # Keep the old per-request TTL behaviour if something failed.
-        print("[warmup] renovação em segundo plano desligada por causa de erros no aquecimento")
+        print("[warmup] renovação controlada desligada por causa de erros no aquecimento")
         return
-
+    _state["loaded_at"] = time.time()
     legacy.BACKGROUND_REFRESH_ACTIVE = True
-    while True:
-        time.sleep(REFRESH_SECONDS)
-        try:
-            if load_all(force=True):
-                _state["last_refresh"] = time.time()
-        except Exception as e:  # never let the refresher die silently
-            print(f"[warmup] ERRO na renovação: {e}")
+
+
+def refresh_now(force_interval=False):
+    """
+    Reloads every cache and swaps it in. Single-flight: returns immediately
+    ("busy") if a refresh is already running, and skips ("recent") when the
+    last one finished less than MIN_REFRESH_INTERVAL seconds ago.
+    """
+    if not _ready.is_set() or not legacy.BACKGROUND_REFRESH_ACTIVE:
+        return "not_warm"
+    loaded = _state["loaded_at"] or 0
+    if not force_interval and time.time() - loaded < MIN_REFRESH_INTERVAL:
+        return "recent"
+    if not _refresh_lock.acquire(blocking=False):
+        return "busy"
+    try:
+        ok = load_all(force=True)
+        gc.collect()
+        if ok:
+            _state["loaded_at"] = _state["last_refresh"] = time.time()
+            return "ok"
+        return "error"
+    except Exception as e:
+        print(f"[warmup] ERRO na renovação: {e}")
+        return "error"
+    finally:
+        _refresh_lock.release()
+
+
+def maybe_refresh_in_background():
+    """Safety net when the scheduler is missing: refresh if data is too old."""
+    loaded = _state["loaded_at"]
+    if loaded and time.time() - loaded > MAX_STALE_SECONDS and not _refresh_lock.locked():
+        threading.Thread(target=refresh_now, name="cache-refresh", daemon=True).start()
 
 
 def start():
@@ -116,6 +150,7 @@ def status():
         "background_refresh": legacy.BACKGROUND_REFRESH_ACTIVE,
         "started_at": _state["started_at"],
         "ready_at": _state["ready_at"],
+        "loaded_at": _state["loaded_at"],
         "last_refresh": _state["last_refresh"],
         "errors": _state["errors"][-5:],
     }

@@ -176,6 +176,8 @@ def load_history(asset_class="debenture", force=False):
     global _history_cache, _last_load_time, _history_cache_cricra, _last_load_time_cricra
 
     is_cricra = asset_class == "cricra"
+    # Debêntures e CRI/CRA vêm do mesmo arquivo; ele é separado por "type" abaixo.
+    blob_name = get_history_blob_name()
 
     if force:
         pass
@@ -209,11 +211,12 @@ def load_history(asset_class="debenture", force=False):
 
         print(f"Carregando histórico de gs://{GCS_BUCKET_NAME}/{blob_name}...")
         t0 = time.time()
-        text = blob.download_as_text(encoding="utf-8")
-        print(f"Download histórico ANBIMA concluído em {time.time() - t0:.1f}s | tamanho={len(text)/1024/1024:.1f} MB")
+        raw = blob.download_as_bytes()
+        print(f"Download histórico ANBIMA concluído em {time.time() - t0:.1f}s | tamanho={len(raw)/1024/1024:.1f} MB")
 
         t1 = time.time()
-        full_data = json.loads(text)
+        full_data = json.loads(raw)
+        del raw  # libera o texto antes de montar os dicionários (menor pico de memória)
         print(f"JSON histórico ANBIMA parseado em {time.time() - t1:.1f}s")
 
         debenture_data = {

@@ -31,6 +31,13 @@ SLEEP_BETWEEN_PAGES = float(os.environ.get("SLEEP_BETWEEN_PAGES", "0.4"))
 RECENT_BUSINESS_DAYS_TO_ENSURE = int(
     os.environ.get("RECENT_BUSINESS_DAYS_TO_ENSURE", "5")
 )
+# The most recent N business days are always fetched again, even if their files
+# exist: a run before B3 finishes publishing the day (or a partial response)
+# would otherwise leave that day incomplete forever. A file is only replaced
+# when the new fetch has at least as many rows.
+RECENT_BUSINESS_DAYS_TO_REFRESH = int(
+    os.environ.get("RECENT_BUSINESS_DAYS_TO_REFRESH", "2")
+)
 
 # Compact file consumed by the web app (/trades). It must use the same
 # lookback window as TRADES_LOOKBACK_DAYS in services/app_service.py.
@@ -1152,6 +1159,15 @@ def build_trades_recent_index(
     }
 
 
+def count_csv_rows_in_bucket(client: storage.Client, bucket_name: str, blob_name: str) -> int:
+    """Number of data rows (excluding header) of an existing daily CSV."""
+    raw = client.bucket(bucket_name).blob(blob_name).download_as_bytes()
+    text = raw.decode("utf-8-sig", errors="replace")
+    del raw
+    rows = list(csv.reader(io.StringIO(text), delimiter=detect_csv_delimiter(text[:5000])))
+    return max(len([r for r in rows[1:] if any(str(x).strip() for x in r)]), 0)
+
+
 def ensure_recent_business_days_in_bucket(
     client: storage.Client,
     session: requests.Session,
@@ -1164,6 +1180,7 @@ def ensure_recent_business_days_in_bucket(
     log(f"Recent business dates to ensure: {target_dates}")
 
     saved_dates: list[str] = []
+    refresh_dates = set(sorted(target_dates)[-RECENT_BUSINESS_DAYS_TO_REFRESH:]) if RECENT_BUSINESS_DAYS_TO_REFRESH > 0 else set()
 
     for target_date in target_dates:
         csv_name = daily_csv_blob_name(target_date)
@@ -1171,15 +1188,21 @@ def ensure_recent_business_days_in_bucket(
 
         csv_exists = blob_exists(client, GCS_BUCKET_NAME, csv_name)
         json_exists = blob_exists(client, GCS_BUCKET_NAME, json_name)
+        refresh = target_date in refresh_dates and csv_exists and json_exists
 
-        if csv_exists and json_exists:
+        if csv_exists and json_exists and not refresh:
             log(f"Already present in bucket: {target_date}")
             saved_dates.append(target_date)
             continue
 
-        log(f"Missing file(s) for {target_date}. Querying B3...")
+        if refresh:
+            log(f"Refreshing recent day {target_date} (file exists, fetching again from B3)...")
+        else:
+            log(f"Missing file(s) for {target_date}. Querying B3...")
         if not date_has_rows(session, target_date):
             log(f"No B3 data found for {target_date}. Skipping.")
+            if refresh:
+                saved_dates.append(target_date)
             continue
 
         columns_meta, row_dicts = fetch_all_rows(session, target_date)
@@ -1187,7 +1210,25 @@ def ensure_recent_business_days_in_bucket(
 
         if not row_dicts:
             log(f"No rows returned for {target_date}. Skipping save.")
+            if refresh:
+                saved_dates.append(target_date)
             continue
+
+        if refresh:
+            try:
+                existing = count_csv_rows_in_bucket(client, GCS_BUCKET_NAME, csv_name)
+            except Exception as e:
+                log(f"WARNING: could not count rows of {csv_name}: {e}")
+                existing = 0
+            if len(row_dicts) < existing:
+                log(f"{target_date}: B3 returned {len(row_dicts)} row(s) < {existing} already saved. Keeping existing file.")
+                saved_dates.append(target_date)
+                continue
+            if len(row_dicts) == existing:
+                log(f"{target_date}: unchanged ({existing} row(s)).")
+                saved_dates.append(target_date)
+                continue
+            log(f"{target_date}: {existing} -> {len(row_dicts)} row(s). Replacing files.")
 
         csv_bytes = build_csv_bytes(columns_meta, row_dicts)
         upload_bytes(

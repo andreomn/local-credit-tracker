@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import gc
 import io
 import json
 import os
@@ -145,11 +146,49 @@ def format_date_mmddyyyy(value: str | None) -> str | None:
     return f"{mm}-{dd}-{yyyy}"
 
 
-def normalize_row_dates_to_iso(row: dict) -> dict:
+class StringPool:
+    """
+    Shares identical string values across the ~5M trade rows kept in memory
+    (dates, instrument, issuer, status, origin... repeat a lot). Columns whose
+    values are mostly unique (ids, prices) stop being pooled once they pass
+    max_per_column distinct values, so the pool itself stays small.
+    """
+
+    def __init__(self, max_per_column: int = 20000):
+        self.max_per_column = max_per_column
+        self._by_column: dict[str, dict[str, str]] = {}
+        self._disabled: set[str] = set()
+        self._keys: dict[str, str] = {}
+
+    def key(self, k: str) -> str:
+        return self._keys.setdefault(k, k)
+
+    def value(self, column: str, v):
+        if not isinstance(v, str) or column in self._disabled:
+            return v
+        pool = self._by_column.get(column)
+        if pool is None:
+            pool = self._by_column[column] = {}
+        shared = pool.get(v)
+        if shared is not None:
+            return shared
+        if len(pool) >= self.max_per_column:
+            self._disabled.add(column)
+            self._by_column.pop(column, None)
+            return v
+        pool[v] = v
+        return v
+
+
+def normalize_row_dates_to_iso(row: dict, pool: StringPool | None = None) -> dict:
     new_row = {}
     for k, v in row.items():
         parsed = parse_any_date_to_iso(v)
-        new_row[k] = parsed if parsed else v
+        value = parsed if parsed else v
+        if pool is not None:
+            k = pool.key(k)
+            value = pool.value(k, value)
+        new_row[k] = value
     return new_row
 
 
@@ -535,6 +574,33 @@ def upload_bytes(
     log(f"Uploaded gs://{bucket_name}/{blob_name}")
 
 
+def upload_json_mapping_streaming(
+    client: storage.Client,
+    bucket_name: str,
+    blob_name: str,
+    mapping: dict,
+) -> int:
+    """
+    Writes json.dumps(mapping, ensure_ascii=False, separators=(",", ":")) to GCS
+    one top-level key at a time, so the multi-GB JSON never exists in memory as
+    a whole (that is what got the job OOM-killed at 16 GiB). Same bytes as the
+    old upload_bytes(json.dumps(...)) path.
+    """
+    blob = client.bucket(bucket_name).blob(blob_name)
+    blob.content_type = "application/json"
+    written = 0
+    with blob.open("wb", chunk_size=32 * 1024 * 1024, ignore_flush=True) as fh:
+        written += fh.write(b"{")
+        for i, (key, value) in enumerate(mapping.items()):
+            part = ("," if i else "") + json.dumps(key, ensure_ascii=False) + ":" + json.dumps(
+                value, ensure_ascii=False, separators=(",", ":")
+            )
+            written += fh.write(part.encode("utf-8"))
+        written += fh.write(b"}")
+    log(f"Uploaded gs://{bucket_name}/{blob_name} ({written / 1024 / 1024:.1f} MB, streamed)")
+    return written
+
+
 def blob_exists(client: storage.Client, bucket_name: str, blob_name: str) -> bool:
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
@@ -667,6 +733,7 @@ def rebuild_historico_from_daily_csvs(
     log(f"Found {len(blobs)} daily CSV file(s) under {daily_csv_prefix()}")
 
     historico: dict[str, list[dict]] = {}
+    pool = StringPool()
 
     daily_blobs = []
     for blob in blobs:
@@ -690,7 +757,7 @@ def rebuild_historico_from_daily_csvs(
 
         included = 0
         for row_idx, row in enumerate(rows, start=1):
-            normalized_row = normalize_row_dates_to_iso(row)
+            normalized_row = normalize_row_dates_to_iso(row, pool)
             historico.setdefault(file_date, []).append(normalized_row)
 
             included += 1
@@ -707,22 +774,20 @@ def rebuild_historico_from_daily_csvs(
             f"into historico grouped by date {file_date}"
         )
 
-    compact_kwargs = {"ensure_ascii": False, "separators": (",", ":")}
-
-    upload_bytes(
-        client=client,
-        bucket_name=bucket_name,
-        blob_name=historico_name,
-        data=json.dumps(historico, **compact_kwargs).encode("utf-8"),
-        content_type="application/json",
-    )
+        del rows
+    del pool
+    gc.collect()
 
     elapsed_all = time.time() - start_all
     log(
-        f"Historical rebuild DONE: {total_rows_added} total row(s), "
+        f"Historical load DONE: {total_rows_added} total row(s), "
         f"{len(historico)} date bucket(s), {elapsed_all:.1f}s"
     )
 
+    compact_kwargs = {"ensure_ascii": False, "separators": (",", ":")}
+
+    # The web app reads the small files below; build them first so the site is
+    # updated even if the big historico upload fails.
     if recent_name:
         t0 = time.time()
         consolidated = load_consolidated_from_bucket(client, bucket_name)
@@ -736,19 +801,28 @@ def rebuild_historico_from_daily_csvs(
             data=recent_bytes,
             content_type="application/json",
         )
+        log(
+            f"Recent trades index DONE: {len(recent['codes'])} ticker(s), "
+            f"{recent['rows_kept']} row(s), "
+            f"{len(recent_bytes) / 1024 / 1024:.1f} MB, {time.time() - t0:.1f}s"
+        )
+        del recent, recent_bytes, consolidated
+        gc.collect()
+
         if TRADES_BY_CODE_ENABLED:
             t1 = time.time()
             try:
                 by_code = build_trades_by_code(historico)
                 uploaded = upload_trades_by_code(client, bucket_name, by_code)
                 log(f"Trades by code DONE: {uploaded} ticker file(s) in {time.time() - t1:.1f}s")
+                del by_code
             except Exception as e:
                 log(f"WARNING: trades by code failed: {e}")
-        log(
-            f"Recent trades index DONE: {len(recent['codes'])} ticker(s), "
-            f"{recent['rows_kept']} row(s), "
-            f"{len(recent_bytes) / 1024 / 1024:.1f} MB, {time.time() - t0:.1f}s"
-        )
+            gc.collect()
+
+    t2 = time.time()
+    upload_json_mapping_streaming(client, bucket_name, historico_name, historico)
+    log(f"Historico upload DONE in {time.time() - t2:.1f}s")
 
 
 # ---------------------------------------------------------------------------

@@ -146,9 +146,25 @@ def _identification(code, asset_type, points):
 
 # ---------------------------------------------------------------- trades
 
+def _trades_generation():
+    """Changes every time the app reloads trades-recent.json (i.e. after each job run)."""
+    try:
+        index = trades_recent.load_trades_recent()
+    except Exception:
+        return None
+    if not index:
+        return None
+    return index.get("generated_at") or id(index)
+
+
 def load_trades_by_code(code):
-    """Per-ticker trade file written by the b3-trades job (None if missing)."""
-    hit, value = _cache_get(_by_code_cache, code, BY_CODE_CACHE_SECONDS)
+    """Per-ticker trade file written by the b3-trades job (None if missing).
+
+    Cached per ticker, but the cache key includes the trades-recent generation,
+    so a refresh of the site's data (new job run) also invalidates these files.
+    """
+    key = (code, _trades_generation())
+    hit, value = _cache_get(_by_code_cache, key, BY_CODE_CACHE_SECONDS)
     if hit:
         return value
     blob_name = f"{legacy.B3_TRADES_PREFIX.rstrip('/')}/by_code/{code}.json"
@@ -160,7 +176,7 @@ def load_trades_by_code(code):
         if "404" not in str(e) and "No such object" not in str(e):
             print(f"ticker-detail: erro lendo {blob_name}: {e}")
         payload = None
-    _cache_put(_by_code_cache, code, payload, BY_CODE_CACHE_MAX)
+    _cache_put(_by_code_cache, key, payload, BY_CODE_CACHE_MAX)
     return payload
 
 

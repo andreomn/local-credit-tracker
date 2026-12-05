@@ -113,6 +113,37 @@ class TickerDetailRouteTest(unittest.TestCase):
         self.assertFalse(d["available"])
 
 
+class ByCodeCacheTest(unittest.TestCase):
+    def test_cache_invalidated_when_trades_recent_reloads(self):
+        calls = []
+        gen = {"v": "2026-12-03T19:20:00"}
+        orig = (trades_recent.load_trades_recent, ticker_detail.storage.Client)
+
+        class _Blob:
+            def download_as_bytes(self):
+                calls.append(1)
+                return json.dumps({"rows": [], "generated_at": gen["v"]}).encode()
+
+        class _Client:
+            def bucket(self, name):
+                return type("B", (), {"blob": lambda self, n: _Blob()})()
+
+        try:
+            trades_recent.load_trades_recent = lambda force=False: {"generated_at": gen["v"], "codes": {}}
+            ticker_detail.storage.Client = _Client
+            ticker_detail._by_code_cache.clear()
+            ticker_detail.load_trades_by_code("HAPV15")
+            ticker_detail.load_trades_by_code("HAPV15")
+            self.assertEqual(len(calls), 1)          # cached
+            gen["v"] = "2026-12-03T22:50:00"         # site refreshed after a new job run
+            p = ticker_detail.load_trades_by_code("HAPV15")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(p["generated_at"], "2026-12-03T22:50:00")
+        finally:
+            trades_recent.load_trades_recent, ticker_detail.storage.Client = orig
+            ticker_detail._by_code_cache.clear()
+
+
 class SndParsersTest(unittest.TestCase):
     def test_characteristics(self):
         sections = ticker_detail.parse_snd_characteristics((FIX / "snd_caracteristicas_HAPV19.html").read_text())

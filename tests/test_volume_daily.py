@@ -31,12 +31,44 @@ class AggregateDayVolumeTest(unittest.TestCase):
             "2025-11-01": {"OLD11": [1.0, 1, 1, "OLD SA", "DEB"]},
             "2026-11-30": {"HAPV19": [100.0, 2, 1, "HAPVIDA", "DEB"]},
             "2026-12-02": {"HAPV19": [50.0, 1, 1, "", "DEB"], "CRA1": [10.0, 1, 1, "ECO", "CRA"]},
+            "2026-12-04": {"HAPV19": [70.0, 1, 1, "HAPVIDA", "DEB"]},
         }
-        idx = job.build_volume_daily_index(by_day, first_csv_date="2026-03-17")
-        self.assertEqual(idx["dates"], ["2026-11-30", "2026-12-02"])   # 2025-11-01 is outside 53 weeks
-        self.assertEqual(idx["codes"]["HAPV19"], [["2026-11-30", 100.0, 2, 1], ["2026-12-02", 50.0, 1, 1]])
-        self.assertEqual(idx["names"]["HAPV19"], ["HAPVIDA", "DEB"])   # empty issuer doesn't overwrite
+        cons = {
+            "2026-11-30": {"HAPV19": [40.0, 1.0, 1, 100.0]},          # 60 intragrupo
+            "2026-12-02": {"HAPV19": [50.0, 1.0, 1, 50.0]},           # CRA1 absent -> unclassified
+            "2026-12-04": None,                                        # empty marker
+        }
+        idx = job.build_volume_daily_index(by_day, first_csv_date="2026-03-17", consolidated_by_day=cons)
+        self.assertEqual(idx["dates"], ["2026-11-30", "2026-12-02", "2026-12-04"])   # 2025-11-01 outside window
+        self.assertEqual(idx["classified_dates"], ["2026-11-30", "2026-12-02"])
+        self.assertEqual(idx["codes"]["HAPV19"], [
+            ["2026-11-30", 40.0, 1.0, 1, 100.0],
+            ["2026-12-02", 50.0, 1.0, 1, 50.0],
+            ["2026-12-04", None, None, None, 70.0],
+        ])
+        self.assertEqual(idx["codes"]["CRA1"], [["2026-12-02", None, None, None, 10.0]])
+        self.assertEqual(idx["names"]["HAPV19"], ["HAPVIDA", "DEB"])
         self.assertNotIn("OLD11", idx["codes"])
+
+
+class ConsolidatedTest(unittest.TestCase):
+    def test_aggregate_ex_intra(self):
+        agg = job.aggregate_consolidated_day(ts.CONSOLIDATED[ts.DAY])
+        vol_ex, qty_ex, n_ex, vol_all = agg["HAPV19"]
+        self.assertAlmostEqual(vol_ex, 223727.1)              # only the EXTRAGRUPO group
+        self.assertEqual((qty_ex, n_ex), (320, 2))
+        self.assertAlmostEqual(vol_all, 1570425.52 + 223727.1 + 699147.22)
+        self.assertEqual(agg["HAPVA0"][0], 0.0)               # all intragrupo
+        self.assertAlmostEqual(agg["HAPV18"][0], 5282629.98)
+
+    def test_backfill_dates(self):
+        orig = job.CONSOLIDATED_HISTORY_WEEKS
+        try:
+            job.CONSOLIDATED_HISTORY_WEEKS = 1
+            out = job.consolidated_backfill_dates("2026-12-09", existing={"2026-12-08"}, skip={"2026-12-09"})
+        finally:
+            job.CONSOLIDATED_HISTORY_WEEKS = orig
+        self.assertEqual(out, ["2026-12-07", "2026-12-04", "2026-12-03", "2026-12-02"])
 
 
 class BackfillDatesTest(unittest.TestCase):
@@ -100,3 +132,31 @@ class BackfillPipelineTest(unittest.TestCase):
         self.assertEqual(agg["HAPV19"], [7000.0, 10.0, 1, "HAPVIDA SA", "DEB"])
         self.assertEqual(agg["CRA9"][4], "CRA")
         self.assertEqual(json.loads(uploads["b3_trades/daily_volume/2025-12-09.json"])["codes"], {})
+
+
+class EnsureConsolidatedTest(unittest.TestCase):
+    def test_empty_marker_and_backfill_cap(self):
+        saved = {}
+        fetched = []
+        names = ["_existing_consolidated_dates", "fetch_consolidated_rows", "_save_consolidated",
+                 "get_recent_business_dates", "CONSOLIDATED_HISTORY_WEEKS", "CONSOLIDATED_BACKFILL_MAX_PER_RUN"]
+        orig = {n: getattr(job, n) for n in names}
+        try:
+            job._existing_consolidated_dates = lambda client: {"2026-12-08", "2026-12-03"}
+            job.get_recent_business_dates = lambda end, count: ["2026-12-09", "2026-12-08", "2026-12-07", "2026-12-04"]
+            data = {"2026-12-09": [], "2026-12-07": [["X", "DEB", None, 1, 1, 1, 1, 1, 1, 10.0, "-", None]],
+                    "2026-12-04": [], "2026-12-02": [["Y", "DEB", None, 1, 1, 1, 1, 1, 1, 5.0, "-", None]],
+                    "2026-12-01": [["Z", "DEB", None, 1, 1, 1, 1, 1, 1, 5.0, "-", None]]}
+            job.fetch_consolidated_rows = lambda session, d: (fetched.append(d) or data.get(d, []))
+            job._save_consolidated = lambda client, d, rows, empty=False: saved.__setitem__(d, (len(rows), empty))
+            job.CONSOLIDATED_HISTORY_WEEKS = 2
+            job.CONSOLIDATED_BACKFILL_MAX_PER_RUN = 2
+            job.ensure_consolidated_in_bucket(None, None, "2026-12-09")
+        finally:
+            for n, v in orig.items():
+                setattr(job, n, v)
+        self.assertNotIn("2026-12-09", saved)                  # today, empty: retried next run
+        self.assertEqual(saved["2026-12-04"], (0, True))      # 5 days old, empty: marker
+        self.assertEqual(saved["2026-12-07"], (1, False))
+        self.assertNotIn("2026-12-08", fetched)                # exists and is not the most recent
+        self.assertEqual(fetched[-2:], ["2026-12-02", "2026-12-01"])   # backfill: newest first, capped at 2

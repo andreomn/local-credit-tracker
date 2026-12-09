@@ -66,9 +66,18 @@ TRADES_BY_CODE_WORKERS = int(os.environ.get("TRADES_BY_CODE_WORKERS", "16"))
 # BACKFILL_MAX_DAYS_PER_RUN days per run, so they never enter historico.
 VOLUME_DAILY_ENABLED = os.environ.get("VOLUME_DAILY_ENABLED", "1").lower() not in ("0", "false", "no")
 VOLUME_DAILY_FILENAME = os.environ.get("VOLUME_DAILY_FILENAME", "volume-daily.json")
-VOLUME_DAILY_FORMAT = "volume-daily-v1"
+VOLUME_DAILY_FORMAT = "volume-daily-v2"
 VOLUME_HISTORY_WEEKS = int(os.environ.get("VOLUME_HISTORY_WEEKS", "53"))
 BACKFILL_MAX_DAYS_PER_RUN = int(os.environ.get("BACKFILL_MAX_DAYS_PER_RUN", "30"))
+
+# Ex-intra volume needs the B3 consolidated table (only it says INTRAGRUPO /
+# EXTRAGRUPO). Older days are backfilled for CONSOLIDATED_HISTORY_WEEKS weeks,
+# at most CONSOLIDATED_BACKFILL_MAX_PER_RUN days per run. A day B3 published
+# without these papers (e.g. 2026-12-04) is stored as an empty marker once it
+# is older than CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS, so it is not retried forever.
+CONSOLIDATED_HISTORY_WEEKS = int(os.environ.get("CONSOLIDATED_HISTORY_WEEKS", "53"))
+CONSOLIDATED_BACKFILL_MAX_PER_RUN = int(os.environ.get("CONSOLIDATED_BACKFILL_MAX_PER_RUN", "40"))
+CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS = int(os.environ.get("CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS", "3"))
 
 CONSOLIDATED_INSTRUMENTS = {
     "DEB", "CRI", "CRA", "CRI PÚBLICO", "CRA PÚBLICO", "NC",
@@ -392,39 +401,128 @@ def fetch_consolidated_rows(session: requests.Session, target_date: str) -> list
     return rows
 
 
+def _save_consolidated(client: storage.Client, target_date: str, rows: list[list], empty: bool = False) -> None:
+    payload = {"date": target_date, "table": CONSOLIDATED_TABLE, "rows": rows}
+    if empty:
+        payload["empty"] = True
+    upload_bytes(
+        client=client,
+        bucket_name=GCS_BUCKET_NAME,
+        blob_name=consolidated_blob_name(target_date),
+        data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        content_type="application/json",
+    )
+
+
+def _existing_consolidated_dates(client: storage.Client) -> set[str]:
+    out = set()
+    for b in client.list_blobs(GCS_BUCKET_NAME, prefix=consolidated_prefix()):
+        m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", b.name)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def consolidated_backfill_dates(requested_date: str, existing: set[str], skip: set[str]) -> list[str]:
+    """Business days of the last CONSOLIDATED_HISTORY_WEEKS weeks without a file (newest first)."""
+    end = date_cls.fromisoformat(requested_date)
+    start = end - timedelta(weeks=CONSOLIDATED_HISTORY_WEEKS)
+    out = []
+    d = end
+    while d >= start:
+        iso = d.isoformat()
+        if d.weekday() < 5 and iso not in existing and iso not in skip:
+            out.append(iso)
+        d -= timedelta(days=1)
+    return out
+
+
 def ensure_consolidated_in_bucket(
     client: storage.Client,
     session: requests.Session,
     requested_date: str,
 ) -> None:
     """
-    Keeps gs://<bucket>/<GCS_PREFIX>/consolidated/YYYY-MM-DD.json for the last
-    CONSOLIDATED_BUSINESS_DAYS business days. The most recent date is always
-    refreshed (the table can be completed later in the day).
+    Keeps gs://<bucket>/<GCS_PREFIX>/consolidated/YYYY-MM-DD.json:
+      - last CONSOLIDATED_BUSINESS_DAYS business days; the most recent date is
+        always refreshed (the table can be completed later in the day);
+      - backfill of older days up to CONSOLIDATED_HISTORY_WEEKS weeks,
+        CONSOLIDATED_BACKFILL_MAX_PER_RUN per run (needed for ex-intra volume).
     """
-    dates = get_recent_business_dates(requested_date, CONSOLIDATED_BUSINESS_DAYS)
-    for i, target_date in enumerate(dates):
-        name = consolidated_blob_name(target_date)
-        if i > 0 and blob_exists(client, GCS_BUCKET_NAME, name):
-            continue
+    existing = _existing_consolidated_dates(client)
+    recent = get_recent_business_dates(requested_date, CONSOLIDATED_BUSINESS_DAYS)
+    today = date_cls.fromisoformat(requested_date)
+
+    def fetch_and_save(target_date: str) -> bool:
         try:
             t0 = time.time()
             rows = fetch_consolidated_rows(session, target_date)
         except Exception as e:
             log(f"WARNING: could not download {CONSOLIDATED_TABLE} for {target_date}: {e}")
-            continue
+            return False
         if not rows:
-            log(f"{CONSOLIDATED_TABLE}: no rows for {target_date}; not saved")
+            age = (today - date_cls.fromisoformat(target_date)).days
+            if age >= CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS:
+                _save_consolidated(client, target_date, [], empty=True)
+                log(f"{CONSOLIDATED_TABLE}: no DEB/CRI/CRA rows for {target_date}; saved empty marker")
+            else:
+                log(f"{CONSOLIDATED_TABLE}: no rows for {target_date}; not saved (will retry)")
+            return True
+        _save_consolidated(client, target_date, rows)
+        log(f"{CONSOLIDATED_TABLE} {target_date} saved ({len(rows)} rows) in {time.time() - t0:.1f}s")
+        return True
+
+    for i, target_date in enumerate(recent):
+        if i > 0 and target_date in existing:
             continue
-        payload = {"date": target_date, "table": CONSOLIDATED_TABLE, "rows": rows}
-        upload_bytes(
-            client=client,
-            bucket_name=GCS_BUCKET_NAME,
-            blob_name=name,
-            data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-            content_type="application/json",
-        )
-        log(f"{CONSOLIDATED_TABLE} {target_date} saved in {time.time() - t0:.1f}s")
+        fetch_and_save(target_date)
+
+    if CONSOLIDATED_BACKFILL_MAX_PER_RUN > 0:
+        todo = consolidated_backfill_dates(requested_date, existing, skip=set(recent))
+        log(f"{CONSOLIDATED_TABLE} backfill: {len(todo)} day(s) missing in the last "
+            f"{CONSOLIDATED_HISTORY_WEEKS} weeks; doing at most {CONSOLIDATED_BACKFILL_MAX_PER_RUN} now")
+        for target_date in todo[:CONSOLIDATED_BACKFILL_MAX_PER_RUN]:
+            fetch_and_save(target_date)
+
+
+def aggregate_consolidated_day(rows: list[list]) -> dict[str, list]:
+    """
+    Consolidated rows of one day -> {code: [vol_ex_intra, qty_ex_intra, trades_ex_intra, volume_all]}.
+    Ex-intra = every group whose "Classificação do negócio" is not INTRAGRUPO.
+    Row: [code, instrument, settle, qty, min, avg, max, close, n, volume, class, osc]
+    """
+    out: dict[str, list] = {}
+    for r in rows:
+        code = r[0]
+        qty, n, vol = r[3] or 0.0, int(r[8] or 0), r[9] or 0.0
+        item = out.get(code)
+        if item is None:
+            item = out[code] = [0.0, 0.0, 0, 0.0]
+        item[3] += vol
+        if str(r[10] or "").upper() != "INTRAGRUPO":
+            item[0] += vol
+            item[1] += qty
+            item[2] += n
+    for item in out.values():
+        item[0] = round(item[0], 2)
+        item[3] = round(item[3], 2)
+    return out
+
+
+def load_consolidated_aggregates(client: storage.Client, bucket_name: str, since: str) -> dict[str, dict | None]:
+    """{date: {code: [...]}} for consolidated files >= since; None for empty markers."""
+    out: dict[str, dict | None] = {}
+    for blob in client.list_blobs(bucket_name, prefix=consolidated_prefix()):
+        m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", blob.name)
+        if not m or m.group(1) < since:
+            continue
+        try:
+            data = json.loads(blob.download_as_bytes().decode("utf-8"))
+            rows = data.get("rows") or []
+            out[m.group(1)] = aggregate_consolidated_day(rows) if rows else None
+        except Exception as e:
+            log(f"WARNING: could not read {blob.name}: {e}")
+    return out
 
 
 def load_consolidated_from_bucket(client: storage.Client, bucket_name: str) -> dict[str, list[list]]:
@@ -868,7 +966,10 @@ def rebuild_historico_from_daily_csvs(
             for day, agg in archived.items():
                 if day not in volume_by_day:
                     volume_by_day[day] = agg
-            payload = build_volume_daily_index(volume_by_day, first_csv_date=first_csv_date)
+            since = (datetime.now(SAO_PAULO_TZ).date() - timedelta(weeks=VOLUME_HISTORY_WEEKS + 1)).isoformat()
+            consolidated_by_day = load_consolidated_aggregates(client, bucket_name, since)
+            payload = build_volume_daily_index(volume_by_day, first_csv_date=first_csv_date,
+                                               consolidated_by_day=consolidated_by_day)
             upload_bytes(
                 client=client,
                 bucket_name=bucket_name,
@@ -878,6 +979,7 @@ def rebuild_historico_from_daily_csvs(
             )
             log(f"Volume daily index DONE: {len(payload['codes'])} ticker(s), "
                 f"{len(payload['dates'])} day(s) from {payload['dates'][0] if payload['dates'] else '-'}, "
+                f"{len(payload['classified_dates'])} classified (ex-intra) day(s), "
                 f"{time.time() - t3:.1f}s")
         except Exception as e:
             log(f"WARNING: volume daily index failed: {e}")
@@ -1251,32 +1353,56 @@ def aggregate_day_volume(day_rows: list[dict], file_date: str) -> dict[str, list
     return out
 
 
-def build_volume_daily_index(volume_by_day: dict[str, dict[str, list]], first_csv_date: str | None = None) -> dict:
+def build_volume_daily_index(
+    volume_by_day: dict[str, dict[str, list]],
+    first_csv_date: str | None = None,
+    consolidated_by_day: dict[str, dict | None] | None = None,
+) -> dict:
     """
-    {"codes": {code: [[date, volume, quantity, trades], ...]},
-     "names": {code: [issuer (B3), instrument]}, "dates": [...]}
-    limited to the last VOLUME_HISTORY_WEEKS weeks.
+    Per ticker and day, the ex-intra volume (B3 consolidated) and the volume of
+    the confirmed trades (B3 negócio a negócio), last VOLUME_HISTORY_WEEKS weeks:
+      {"codes": {code: [[date, vol_ex_intra, qty_ex_intra, trades_ex_intra, vol_trades], ...]},
+       "names": {code: [issuer (B3), instrument]},
+       "dates": [...], "classified_dates": [...]}
+    vol_ex_intra is null when B3 did not classify that ticker on that day (no
+    consolidated file, an empty one, or the ticker absent from it).
     """
-    if not volume_by_day:
+    consolidated_by_day = consolidated_by_day or {}
+    all_days = set(volume_by_day) | set(consolidated_by_day)
+    if not all_days:
         dates = []
     else:
-        last = max(volume_by_day)
+        last = max(all_days)
         start = (date_cls.fromisoformat(last) - timedelta(weeks=VOLUME_HISTORY_WEEKS)).isoformat()
-        dates = sorted(d for d in volume_by_day if d >= start)
+        dates = sorted(d for d in all_days if d >= start)
     codes: dict[str, list[list]] = {}
     names: dict[str, list[str]] = {}
+    classified_dates = []
     for day in dates:
-        for code, (vol, qty, n, issuer, instrument) in volume_by_day[day].items():
-            codes.setdefault(code, []).append([day, vol, qty, n])
-            if issuer or code not in names:
-                names[code] = [issuer, instrument]
+        trades = volume_by_day.get(day) or {}
+        cons = consolidated_by_day.get(day)
+        if cons:
+            classified_dates.append(day)
+        for code in sorted(set(trades) | set(cons or {})):
+            t = trades.get(code)
+            c = (cons or {}).get(code)
+            codes.setdefault(code, []).append([
+                day,
+                c[0] if c else None,
+                c[1] if c else None,
+                c[2] if c else None,
+                t[0] if t else None,
+            ])
+            if t and (t[3] or code not in names):
+                names[code] = [t[3], t[4]]
     return {
         "format": VOLUME_DAILY_FORMAT,
         "generated_at": datetime.now(SAO_PAULO_TZ).isoformat(timespec="seconds"),
         "weeks": VOLUME_HISTORY_WEEKS,
         "first_csv_date": first_csv_date,
         "dates": dates,
-        "columns": ["date", "volume", "quantity", "trades"],
+        "classified_dates": classified_dates,
+        "columns": ["date", "volume_ex_intra", "quantity_ex_intra", "trades_ex_intra", "volume_trades"],
         "codes": codes,
         "names": names,
     }

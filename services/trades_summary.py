@@ -77,6 +77,7 @@ class _Acc:
         self.vol_ex = 0.0
         self.ex_known = True
         self.n = 0
+        self.n_ex = 0
         self.days = set()
         self.pu_min = None
         self.pu_max = None
@@ -93,6 +94,7 @@ class _Acc:
         self.vol_ex += o.vol_ex
         self.ex_known = self.ex_known and o.ex_known
         self.n += o.n
+        self.n_ex += o.n_ex
         self.days |= o.days
         for attr, fn in (("pu_min", min), ("pu_max", max)):
             a, b = getattr(self, attr), getattr(o, attr)
@@ -115,6 +117,7 @@ class _Acc:
             "volume": self.vol if has_trades else None,
             "volume_ex_intra": (self.vol_ex if self.ex_known else None) if has_trades else None,
             "trades": self.n if has_trades else None,
+            "trades_ex_intra": (self.n_ex if self.ex_known else None) if has_trades else None,
             "days": len(self.days) if has_trades else None,
             "pu_avg": None if totals else ratio(self.vol, self.qty),
             "pu_avg_ex_intra": None if (totals or not self.ex_known) else ratio(self.vol_ex, self.qty_ex),
@@ -145,6 +148,7 @@ def _day_from_consolidated(groups, trade_rows, settlements, pu_par, code):
         if not intra:
             acc.qty_ex += qty
             acc.vol_ex += vol
+            acc.n_ex += n
         acc.days.add(day)
         for attr, val, fn in (("pu_min", pmin, min), ("pu_max", pmax, max)):
             if val:

@@ -3147,6 +3147,14 @@
     // ---------- Volume Summary ----------
     const vsState = { data: null, chart: null, request: 0, loadedKey: null };
 
+    function vsExIntraCell(value, coverage) {
+      if (value === null || value === undefined) return "—";
+      if (coverage !== null && coverage !== undefined && coverage < 99.5) {
+        return `<span title="B3 classified ${formatNumberWithThousands(coverage, 0)}% of this volume as intra/extragrupo; ex-intra shown for that part only">${tdMillions(value)}*</span>`;
+      }
+      return tdMillions(value);
+    }
+
     function vsRateCell(rates, label) {
       const v = (rates || {})[label];
       return v === undefined || v === null ? "—" : tdPct(v, 2);
@@ -3209,7 +3217,7 @@
           <td class="vs-rank">${rank.get(r.key)}</td>
           <td class="left"><span class="vs-issuer">${escapeHtml(r.issuer)}</span></td>
           <td class="num">${tdMillions(r.volume)}<span class="vs-bar" style="width:${width}px"></span></td>
-          <td class="num">${r.volume_ex_intra === null ? "—" : tdMillions(r.volume_ex_intra)}</td>
+          <td class="num">${vsExIntraCell(r.volume_ex_intra, r.ex_intra_coverage_pct)}</td>
           <td class="num">${tdPct(r.share_pct, 1)}</td>
           <td class="num">${formatNumberWithThousands(r.trades, 0)}</td>
           <td class="num">${r.tickers}</td>
@@ -3221,7 +3229,8 @@
 
       document.getElementById("vs-footer").innerText =
         "Volume, average rate and % PU Par: B3 confirmed trades (negócio a negócio); average rates are volume-weighted per indexer " +
-        "(CDI+ = spread over DI, IPCA+ = real rate). Vol. ex-intra: B3 consolidated table (— when B3 did not classify the trades). " +
+        "(CDI+ = spread over DI, IPCA+ = real rate, % DI = % of DI). Vol. ex-intra: B3 consolidated table; * = B3 classified only part of the " +
+        "volume as intra/extragrupo (e.g. days when the consolidated table came without these papers), ex-intra shown for that part. " +
         "% PU Par: PU / ANBIMA PU Par.";
 
       const top = rows.slice(0, 15);
@@ -3315,7 +3324,7 @@
       const rates = summaryRow.rates || {};
       const kpis = [
         ["Volume", t.volume ? `R$ ${tdMillions(t.volume)} mm` : "—"],
-        ["Vol. ex-intra", t.volume_ex_intra === null || t.volume_ex_intra === undefined ? "—" : `R$ ${tdMillions(t.volume_ex_intra)} mm`],
+        ["Vol. ex-intra", t.volume_ex_intra === null || t.volume_ex_intra === undefined ? "—" : `R$ ${vsExIntraCell(t.volume_ex_intra, t.ex_intra_coverage_pct)} mm`],
         ["Trades", t.trades ? formatNumberWithThousands(t.trades, 0) : "—"],
         ["% PU Par", tdPct(t.pct_pu_par, 2)],
       ].concat(Object.keys(rates).slice(0, 2).map(l => [`Avg rate ${l}`, tdPct(rates[l], 2)]));
@@ -3331,6 +3340,7 @@
           <td>${tdDate(r.maturity)}</td>
           <td class="num">${r.volume === null ? "—" : tdMillions(r.volume)}</td>
           <td class="num">${tdPct(r.share_pct, 1)}</td>
+          <td class="num">${r.volume === null ? "—" : vsExIntraCell(r.volume_ex_intra, r.ex_intra_coverage_pct)}</td>
           <td class="num">${r.trades === null ? "—" : formatNumberWithThousands(r.trades, 0)}</td>
           <td class="num">${tdPct(r.rate_avg, 2)}</td>
           <td class="num">${tdPct(r.pct_pu_par, 2)}</td>
@@ -3338,7 +3348,7 @@
           <td class="num">${tdPct(r.anbima_pct_par, 2)}</td>
         </tr>`;
       const head = `<thead><tr><th>Ticker</th><th>Type</th><th>Index</th><th>Maturity</th><th>Volume (R$ mm)</th><th>Share</th>
-        <th>Trades</th><th>Avg rate (B3)</th><th>% PU Par (B3)</th><th>ANBIMA rate</th><th>ANBIMA % PU Par</th></tr></thead>`;
+        <th>Vol. ex-intra (R$ mm)</th><th>Trades</th><th>Avg rate (B3)</th><th>% PU Par (B3)</th><th>ANBIMA rate</th><th>ANBIMA % PU Par</th></tr></thead>`;
       let html = "";
       if (d.weekly && (d.weekly.weeks || []).length) {
         html += `<h3>Weekly volume — last 52 weeks</h3><div class="td-note">${escapeHtml(weeklyNote(d.weekly))}</div>

@@ -68,6 +68,18 @@ def load_volume_daily(force=False):
 INDEX_LABELS = {"CDI": "CDI+", "IPCA": "IPCA+", "IGP-M": "IGP-M+", "prefixado": "Pré"}
 
 
+def index_label(raw):
+    """ANBIMA index -> column label. CRI/CRA "102% do DI", "103,5% do DI"... -> "% DI"."""
+    if not raw:
+        return None
+    if raw in INDEX_LABELS:
+        return INDEX_LABELS[raw]
+    low = str(raw).lower()
+    if "%" in low and ("di" in low or "cdi" in low):
+        return "% DI"
+    return raw
+
+
 class _CodeInfo:
     __slots__ = ("issuer_key", "issuer", "asset_type", "index", "maturity", "last_rate", "last_pct_par",
                  "last_date")
@@ -246,6 +258,10 @@ def compute_volume_summary(days=7):
     codes = [c for c in _window_codes(index, start) if c in directory]
     summary = trades_summary.build_summary(index, codes, lookback_days=days, include_trade_days=True)
 
+    # Ex-intra per ticker over the days B3 classified (consolidated table); days
+    # without classification count as unclassified volume (coverage < 100%).
+    classified = _classified_ex_intra(summary)
+
     issuers = {}
     for row in summary.get("period", {}).get("rows", []) if summary.get("available") else []:
         if not row.get("has_trades") or not row.get("volume"):
@@ -259,15 +275,14 @@ def compute_volume_summary(days=7):
         if it is None:
             it = issuers[key] = {
                 "key": key, "issuer": (info.issuer if info else None) or code,
-                "asset_types": set(), "volume": 0.0, "volume_ex_intra": 0.0, "ex_intra_known": True,
+                "asset_types": set(), "volume": 0.0, "volume_ex_intra": 0.0, "classified": 0.0,
                 "trades": 0, "tickers": [], "_par": [0.0, 0.0], "_rates": {},
             }
         vol = row["volume"] or 0.0
         it["volume"] += vol
-        if row.get("volume_ex_intra") is None:
-            it["ex_intra_known"] = False
-        else:
-            it["volume_ex_intra"] += row["volume_ex_intra"]
+        ex, cls_vol = classified.get(code, (0.0, 0.0))
+        it["volume_ex_intra"] += ex
+        it["classified"] += cls_vol
         it["trades"] += row.get("trades") or 0
         it["tickers"].append([code, vol])
         if info and info.asset_type:
@@ -276,7 +291,7 @@ def compute_volume_summary(days=7):
             it["_par"][0] += row["pct_pu_par"] * vol
             it["_par"][1] += vol
         if row.get("rate_avg") is not None:
-            label = INDEX_LABELS.get(info.index, info.index) if info and info.index else "Outros"
+            label = index_label(info.index) if info and info.index else "Outros"
             acc = it["_rates"].setdefault(label, [0.0, 0.0])
             acc[0] += row["rate_avg"] * vol
             acc[1] += vol
@@ -295,7 +310,8 @@ def compute_volume_summary(days=7):
             "issuer": it["issuer"],
             "asset_types": sorted(it["asset_types"]),
             "volume": it["volume"],
-            "volume_ex_intra": it["volume_ex_intra"] if it["ex_intra_known"] else None,
+            "volume_ex_intra": it["volume_ex_intra"] if it["classified"] else None,
+            "ex_intra_coverage_pct": it["classified"] / it["volume"] * 100.0 if it["volume"] else None,
             "trades": it["trades"],
             "tickers": len(it["tickers"]),
             "top_ticker": it["tickers"][0][0] if it["tickers"] else None,
@@ -321,6 +337,18 @@ def compute_volume_summary(days=7):
         while len(_summary_cache) > SUMMARY_CACHE_MAX:
             _summary_cache.pop(next(iter(_summary_cache)))
     return result
+
+
+def _classified_ex_intra(summary):
+    """code -> [ex-intra volume, classified volume] over the days B3 classified."""
+    out = {}
+    for block in summary.get("daily", []) if summary.get("available") else []:
+        for r in block.get("rows", []):
+            c = out.setdefault(r["code"], [0.0, 0.0])
+            if r.get("volume_ex_intra") is not None:
+                c[0] += r["volume_ex_intra"]
+                c[1] += r.get("volume") or 0.0
+    return out
 
 
 def _days_arg():
@@ -360,12 +388,18 @@ def issuer_panel_route():
     out = {"available": True, "key": key, "issuer": info0.issuer if info0 else codes[0], "days": days}
 
     traded = {}
+    classified = {}
     if index is not None:
-        end = _latest_day(index)
         summary = trades_summary.build_summary(index, codes, lookback_days=days, include_trade_days=True)
         if summary.get("available"):
             out["window_start"], out["window_end"] = summary["window_start"], summary["window_end"]
-            out["total"] = summary["period"]["total"]
+            total = dict(summary["period"]["total"])
+            classified = _classified_ex_intra(summary)
+            ex = sum(v[0] for v in classified.values())
+            cls_vol = sum(v[1] for v in classified.values())
+            total["volume_ex_intra"] = ex if cls_vol else None
+            total["ex_intra_coverage_pct"] = cls_vol / total["volume"] * 100.0 if total.get("volume") else None
+            out["total"] = total
             for row in summary["period"]["rows"]:
                 traded[row["code"]] = row
 
@@ -380,13 +414,16 @@ def issuer_panel_route():
         rows.append({
             "code": code,
             "asset_type": info.asset_type if info else None,
-            "index": INDEX_LABELS.get(info.index, info.index) if info and info.index else None,
+            "index": index_label(info.index) if info and info.index else None,
             "maturity": maturity,
             "anbima_rate": info.last_rate if info else None,
             "anbima_pct_par": info.last_pct_par if info else None,
             "anbima_date": info.last_date if info else None,
             "volume": row.get("volume") if row.get("has_trades") else None,
-            "volume_ex_intra": row.get("volume_ex_intra") if row.get("has_trades") else None,
+            "volume_ex_intra": (classified.get(code, [0, 0])[0] if classified.get(code, [0, 0])[1] else None)
+            if row.get("has_trades") else None,
+            "ex_intra_coverage_pct": (classified.get(code, [0, 0])[1] / row["volume"] * 100.0)
+            if row.get("has_trades") and row.get("volume") else None,
             "trades": row.get("trades") if row.get("has_trades") else None,
             "rate_avg": row.get("rate_avg") if row.get("has_trades") else None,
             "pct_pu_par": row.get("pct_pu_par") if row.get("has_trades") else None,

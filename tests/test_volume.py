@@ -122,6 +122,24 @@ class VolumeSummaryTest(VolumeTestBase):
         self.assertEqual((hap18["index"], hap18["anbima_rate"]), ("IPCA+", 7.5))
         self.assertEqual(len(d["weekly"]["weeks"]), 52)
 
+    def test_ex_intra_coverage(self):
+        d = self.client.get("/volume-summary?days=10").get_json()     # 10 days: includes HAPVA0 on 20/11
+        hap = d["rows"][0]
+        # 20/11 has trades but no consolidated file: ex-intra over the classified part only
+        self.assertAlmostEqual(hap["volume_ex_intra"], 223727.1 + 5282629.98, places=2)
+        self.assertLess(hap["ex_intra_coverage_pct"], 100.0)
+        self.assertGreater(hap["ex_intra_coverage_pct"], 90.0)
+        brf = next(r for r in d["rows"] if r["issuer"].upper().startswith("BRF"))
+        self.assertIsNone(brf["volume_ex_intra"])
+        self.assertEqual(brf["ex_intra_coverage_pct"], 0.0)
+
+    def test_index_labels(self):
+        self.assertEqual(volume.index_label("CDI"), "CDI+")
+        self.assertEqual(volume.index_label("102% do DI"), "% DI")
+        self.assertEqual(volume.index_label("104,5% do DI"), "% DI")
+        self.assertEqual(volume.index_label("prefixado"), "Pré")
+        self.assertIsNone(volume.index_label(None))
+
     def test_summary_cached_per_generation(self):
         a = volume.compute_volume_summary(7)
         b = volume.compute_volume_summary(7)

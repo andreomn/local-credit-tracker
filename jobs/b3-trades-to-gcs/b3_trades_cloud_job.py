@@ -58,6 +58,18 @@ TRADES_BY_CODE_ENABLED = os.environ.get("TRADES_BY_CODE_ENABLED", "1").lower() n
 TRADES_BY_CODE_INSTRUMENTS = {"DEB", "CRI", "CRA", "NC"}
 TRADES_BY_CODE_WORKERS = int(os.environ.get("TRADES_BY_CODE_WORKERS", "16"))
 
+# Daily volume per ticker for the last VOLUME_HISTORY_WEEKS weeks (weekly
+# volume chart and Volume Summary in the web app):
+#   gs://<bucket>/<GCS_PREFIX>/volume-daily.json
+# Days older than the first daily CSV are backfilled from the B3 "Trade" table
+# into archive_csv/ (raw) and daily_volume/ (aggregates), at most
+# BACKFILL_MAX_DAYS_PER_RUN days per run, so they never enter historico.
+VOLUME_DAILY_ENABLED = os.environ.get("VOLUME_DAILY_ENABLED", "1").lower() not in ("0", "false", "no")
+VOLUME_DAILY_FILENAME = os.environ.get("VOLUME_DAILY_FILENAME", "volume-daily.json")
+VOLUME_DAILY_FORMAT = "volume-daily-v1"
+VOLUME_HISTORY_WEEKS = int(os.environ.get("VOLUME_HISTORY_WEEKS", "53"))
+BACKFILL_MAX_DAYS_PER_RUN = int(os.environ.get("BACKFILL_MAX_DAYS_PER_RUN", "30"))
+
 CONSOLIDATED_INSTRUMENTS = {
     "DEB", "CRI", "CRA", "CRI PÚBLICO", "CRA PÚBLICO", "NC",
 }
@@ -105,6 +117,18 @@ def consolidated_blob_name(date_str: str) -> str:
 
 def trades_by_code_blob_name(code: str) -> str:
     return f"{GCS_PREFIX.rstrip('/')}/by_code/{code}.json"
+
+
+def volume_daily_blob_name() -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/{VOLUME_DAILY_FILENAME}"
+
+
+def daily_volume_prefix() -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/daily_volume/"
+
+
+def archive_csv_blob_name(date_str: str) -> str:
+    return f"{GCS_PREFIX.rstrip('/')}/archive_csv/{date_str}.csv"
 
 
 def trades_recent_blob_name() -> str:
@@ -670,9 +694,15 @@ def read_csv_blob_rows(
     if text is None:
         raise RuntimeError(f"Could not decode CSV blob: {blob_name}")
 
+    log(f"{blob_name}: encoding={used_encoding}")
+    return parse_csv_text(text, blob_name, start_time)
+
+
+def parse_csv_text(text: str, blob_name: str, start_time: float | None = None) -> tuple[list[str], list[dict]]:
+    start_time = start_time or time.time()
     sample = text[:5000]
     delimiter = detect_csv_delimiter(sample)
-    log(f"{blob_name}: encoding={used_encoding}, delimiter='{delimiter}'")
+    log(f"{blob_name}: delimiter='{delimiter}'")
 
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows_raw = list(reader)
@@ -741,6 +771,7 @@ def rebuild_historico_from_daily_csvs(
 
     historico: dict[str, list[dict]] = {}
     pool = StringPool()
+    volume_by_day: dict[str, dict[str, list]] = {}
 
     daily_blobs = []
     for blob in blobs:
@@ -780,6 +811,8 @@ def rebuild_historico_from_daily_csvs(
             f"Included {included} row(s) from gs://{bucket_name}/{blob.name} "
             f"into historico grouped by date {file_date}"
         )
+        if VOLUME_DAILY_ENABLED:
+            volume_by_day[file_date] = aggregate_day_volume(historico.get(file_date, []), file_date)
 
         del rows
     del pool
@@ -826,6 +859,30 @@ def rebuild_historico_from_daily_csvs(
             except Exception as e:
                 log(f"WARNING: trades by code failed: {e}")
             gc.collect()
+
+    if VOLUME_DAILY_ENABLED:
+        t3 = time.time()
+        try:
+            first_csv_date = min(volume_by_day) if volume_by_day else None
+            archived = load_daily_volume_from_bucket(client, bucket_name)
+            for day, agg in archived.items():
+                if day not in volume_by_day:
+                    volume_by_day[day] = agg
+            payload = build_volume_daily_index(volume_by_day, first_csv_date=first_csv_date)
+            upload_bytes(
+                client=client,
+                bucket_name=bucket_name,
+                blob_name=volume_daily_blob_name(),
+                data=json.dumps(payload, **compact_kwargs).encode("utf-8"),
+                content_type="application/json",
+            )
+            log(f"Volume daily index DONE: {len(payload['codes'])} ticker(s), "
+                f"{len(payload['dates'])} day(s) from {payload['dates'][0] if payload['dates'] else '-'}, "
+                f"{time.time() - t3:.1f}s")
+        except Exception as e:
+            log(f"WARNING: volume daily index failed: {e}")
+        del volume_by_day
+        gc.collect()
 
     t2 = time.time()
     upload_json_mapping_streaming(client, bucket_name, historico_name, historico)
@@ -1159,6 +1216,141 @@ def build_trades_recent_index(
     }
 
 
+def aggregate_day_volume(day_rows: list[dict], file_date: str) -> dict[str, list]:
+    """
+    Confirmed, identified trades of DEB/CRI/CRA/NC per ticker for one day,
+    deduplicated by "Cód. identificador do negócio":
+      {code: [volume, quantity, number_of_trades, issuer, instrument]}
+    """
+    seen: set[str] = set()
+    out: dict[str, list] = {}
+    for record in day_rows:
+        if not isinstance(record, dict):
+            continue
+        instrument = str(record.get("Instrumento financeiro") or "").strip().upper()
+        if instrument not in TRADES_BY_CODE_INSTRUMENTS or _is_cancelled(record):
+            continue
+        code = (record.get("Código IF") or "").strip().upper()
+        cod_id = record.get("Cód. identificador do negócio")
+        if not code or not _has_identifier(cod_id):
+            continue
+        key = str(cod_id).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        vol = _app_parse_number(record.get("Volume financeiro (R$)")) or 0.0
+        qty = _app_parse_number(record.get("Quantidade negociada")) or 0.0
+        item = out.get(code)
+        if item is None:
+            item = out[code] = [0.0, 0.0, 0, str(record.get("Emissor") or "").strip(), instrument]
+        item[0] += vol
+        item[1] += qty
+        item[2] += 1
+    for item in out.values():
+        item[0] = round(item[0], 2)
+    return out
+
+
+def build_volume_daily_index(volume_by_day: dict[str, dict[str, list]], first_csv_date: str | None = None) -> dict:
+    """
+    {"codes": {code: [[date, volume, quantity, trades], ...]},
+     "names": {code: [issuer (B3), instrument]}, "dates": [...]}
+    limited to the last VOLUME_HISTORY_WEEKS weeks.
+    """
+    if not volume_by_day:
+        dates = []
+    else:
+        last = max(volume_by_day)
+        start = (date_cls.fromisoformat(last) - timedelta(weeks=VOLUME_HISTORY_WEEKS)).isoformat()
+        dates = sorted(d for d in volume_by_day if d >= start)
+    codes: dict[str, list[list]] = {}
+    names: dict[str, list[str]] = {}
+    for day in dates:
+        for code, (vol, qty, n, issuer, instrument) in volume_by_day[day].items():
+            codes.setdefault(code, []).append([day, vol, qty, n])
+            if issuer or code not in names:
+                names[code] = [issuer, instrument]
+    return {
+        "format": VOLUME_DAILY_FORMAT,
+        "generated_at": datetime.now(SAO_PAULO_TZ).isoformat(timespec="seconds"),
+        "weeks": VOLUME_HISTORY_WEEKS,
+        "first_csv_date": first_csv_date,
+        "dates": dates,
+        "columns": ["date", "volume", "quantity", "trades"],
+        "codes": codes,
+        "names": names,
+    }
+
+
+def load_daily_volume_from_bucket(client: storage.Client, bucket_name: str) -> dict[str, dict[str, list]]:
+    out: dict[str, dict[str, list]] = {}
+    for blob in client.list_blobs(bucket_name, prefix=daily_volume_prefix()):
+        m = re.search(r"(\d{4}-\d{2}-\d{2})\.json$", blob.name)
+        if not m:
+            continue
+        try:
+            data = json.loads(blob.download_as_bytes().decode("utf-8"))
+            out[m.group(1)] = data.get("codes") or {}
+        except Exception as e:
+            log(f"WARNING: could not read {blob.name}: {e}")
+    return out
+
+
+def backfill_dates(first_csv_date: str, existing: set[str], today: str) -> list[str]:
+    """Business days older than first_csv_date, inside the volume window, still missing (newest first)."""
+    start = date_cls.fromisoformat(today) - timedelta(weeks=VOLUME_HISTORY_WEEKS)
+    d = date_cls.fromisoformat(first_csv_date) - timedelta(days=1)
+    out = []
+    while d >= start:
+        if d.weekday() < 5 and d.isoformat() not in existing:
+            out.append(d.isoformat())
+        d -= timedelta(days=1)
+    return out
+
+
+def backfill_volume_history(client: storage.Client, session: requests.Session, requested_date: str) -> int:
+    """Downloads up to BACKFILL_MAX_DAYS_PER_RUN missing older days from B3."""
+    csv_dates = sorted(
+        m.group(1) for b in list_csv_blobs(client, GCS_BUCKET_NAME)
+        if (m := re.search(r"(\d{4}-\d{2}-\d{2})\.csv$", b.name))
+    )
+    if not csv_dates:
+        return 0
+    existing = {
+        m.group(1) for b in client.list_blobs(GCS_BUCKET_NAME, prefix=daily_volume_prefix())
+        if (m := re.search(r"(\d{4}-\d{2}-\d{2})\.json$", b.name))
+    }
+    todo = backfill_dates(csv_dates[0], existing, requested_date)
+    log(f"Volume backfill: {len(todo)} day(s) missing before {csv_dates[0]}; "
+        f"doing at most {BACKFILL_MAX_DAYS_PER_RUN} now")
+    done = 0
+    for target_date in todo[:BACKFILL_MAX_DAYS_PER_RUN]:
+        t0 = time.time()
+        try:
+            if not date_has_rows(session, target_date):
+                agg = {}   # holiday / no data: remember it so it is not retried
+            else:
+                columns_meta, row_dicts = fetch_all_rows(session, target_date)
+                csv_bytes = build_csv_bytes(columns_meta, row_dicts)
+                del row_dicts
+                upload_bytes(client, GCS_BUCKET_NAME, archive_csv_blob_name(target_date), csv_bytes, "text/csv")
+                _, rows = parse_csv_text(csv_bytes.decode("utf-8-sig"), archive_csv_blob_name(target_date))
+                del csv_bytes
+                agg = aggregate_day_volume([normalize_row_dates_to_iso(r) for r in rows], target_date)
+                del rows
+            upload_bytes(
+                client, GCS_BUCKET_NAME, f"{daily_volume_prefix()}{target_date}.json",
+                json.dumps({"date": target_date, "codes": agg}, ensure_ascii=False,
+                           separators=(",", ":")).encode("utf-8"),
+                "application/json",
+            )
+            done += 1
+            log(f"Volume backfill {target_date}: {len(agg)} ticker(s) in {time.time() - t0:.1f}s")
+        except Exception as e:
+            log(f"WARNING: volume backfill failed for {target_date}: {e}")
+    return done
+
+
 def count_csv_rows_in_bucket(client: storage.Client, bucket_name: str, blob_name: str) -> int:
     """Number of data rows (excluding header) of an existing daily CSV."""
     raw = client.bucket(bucket_name).blob(blob_name).download_as_bytes()
@@ -1285,6 +1477,12 @@ def main() -> None:
         session=session,
         requested_date=requested_date,
     )
+
+    if VOLUME_DAILY_ENABLED and BACKFILL_MAX_DAYS_PER_RUN > 0:
+        try:
+            backfill_volume_history(client, session, requested_date)
+        except Exception as e:
+            log(f"WARNING: volume backfill step failed: {e}")
 
     rebuild_historico_from_daily_csvs(
         client=client,

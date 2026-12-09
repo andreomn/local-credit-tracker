@@ -6,6 +6,7 @@ from services import app_service as legacy
 from services import trades_recent
 from services import trades_summary
 from services import ticker_detail
+from services import volume
 from services import warmup
 
 app = Flask(__name__)
@@ -89,6 +90,21 @@ def trades_route():
 @app.route("/trades_summary")
 def trades_summary_route():
     return trades_summary.trades_summary_route()
+
+
+@app.route("/issuer-weekly-volume")
+def issuer_weekly_volume_route():
+    return volume.issuer_weekly_route()
+
+
+@app.route("/volume-summary")
+def volume_summary_route():
+    return volume.volume_summary_route()
+
+
+@app.route("/volume-summary/issuer")
+def volume_summary_issuer_route():
+    return volume.issuer_panel_route()
 
 
 @app.route("/ticker-detail")

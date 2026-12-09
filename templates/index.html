@@ -883,10 +883,50 @@
       .td-body { padding: 14px 12px 40px 12px; }
       .td-panel .td-title { font-size: 20px; }
     }
+
+    /* ---------- Weekly issuer volume (B3 Trades) + Volume Summary ---------- */
+    .weekly-box { margin: 14px 0 18px 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    .weekly-box h3 { margin: 0 0 4px 0; font-size: 15px; color: #1d2870; }
+    .weekly-note { color: var(--muted); font-size: 12px; margin: 2px 0 8px 0; }
+    .weekly-chart { position: relative; height: 260px; }
+    .vs-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 14px 0; }
+    .vs-controls label { font-weight: 700; color: var(--navy); font-size: 13px; }
+    .vs-controls select, .vs-controls input { height: 36px; }
+    .vs-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 14px 0; }
+    .vs-kpi { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .vs-kpi .k { color: var(--muted); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; }
+    .vs-kpi .v { font-size: 18px; font-weight: 800; color: var(--navy); margin-top: 2px; }
+    .vs-chart { position: relative; height: 340px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 14px; }
+    table.vs-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    table.vs-table td.left { text-align: left; }
+    table.vs-table tbody tr.vs-row { cursor: pointer; }
+    table.vs-table tbody tr.vs-row:hover td { background: #eef3ff; }
+    table.vs-table .vs-issuer { font-weight: 800; color: #1d2870; }
+    table.vs-table .vs-rank { color: var(--muted); font-weight: 800; }
+    .vs-bar { display: inline-block; height: 6px; border-radius: 3px; background: #245bff; opacity: .55; vertical-align: middle; margin-left: 6px; }
+    .is-panel { z-index: 891; }
+    .is-overlay { z-index: 890; }
   </style>
 </head>
 
 <body>
+  <div id="is-overlay" class="td-overlay is-overlay" aria-hidden="true"></div>
+  <aside id="is-panel" class="td-panel is-panel" role="dialog" aria-modal="true" aria-labelledby="is-title" aria-hidden="true">
+    <div class="td-head">
+      <div class="td-head-top">
+        <div>
+          <h2 class="td-title" id="is-title"></h2>
+          <div class="td-issuer" id="is-sub"></div>
+          <div class="td-badges" id="is-badges"></div>
+        </div>
+        <div class="td-actions">
+          <button class="td-close" id="is-close" type="button" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div class="td-kpis" id="is-kpis"></div>
+    </div>
+    <div class="td-body" id="is-body"></div>
+  </aside>
   <div id="td-overlay" class="td-overlay" aria-hidden="true"></div>
   <aside id="td-panel" class="td-panel" role="dialog" aria-modal="true" aria-labelledby="td-title" aria-hidden="true">
     <div class="td-head">
@@ -932,6 +972,7 @@
     <button id="menu-tracker" class="menu-btn active" onclick="showSection('tracker')"><span class="menu-icon" aria-hidden="true">↗</span>Debenture Tracker</button>
     <button id="menu-cricra" class="menu-btn" onclick="showSection('cricra')"><span class="menu-icon" aria-hidden="true">▣</span>CRI/CRA</button>
     <button id="menu-trades" class="menu-btn" onclick="showSection('trades')"><span class="menu-icon" aria-hidden="true">⌘</span>B3 Trades</button>
+    <button id="menu-volume" class="menu-btn" onclick="showSection('volume')"><span class="menu-icon" aria-hidden="true">▥</span>Volume Summary</button>
     <button id="menu-all-data" class="menu-btn" onclick="showSection('all-data')"><span class="menu-icon" aria-hidden="true">≋</span>All Data</button>
     <button id="menu-cvm-filings" class="menu-btn" onclick="showSection('cvm-filings')"><span class="menu-icon" aria-hidden="true">▤</span>CVM Filings</button>
   </div>
@@ -1048,6 +1089,12 @@
       </div>
       <div id="trades-cache-progress-label" class="cache-progress-label"></div>
 
+      <div id="trades-weekly" class="weekly-box" style="display:none">
+        <h3 id="trades-weekly-title">Weekly volume — last 52 weeks</h3>
+        <div id="trades-weekly-note" class="weekly-note"></div>
+        <div class="weekly-chart"><canvas id="trades-weekly-chart"></canvas></div>
+      </div>
+
       <div id="trades-summary" class="trades-summary" style="display:none"></div>
 
       <div class="table-scroll">
@@ -1069,6 +1116,42 @@
       </div>
 
       <div id="trades-footer"></div>
+    </div>
+  </section>
+
+  <!-- VOLUME SUMMARY -->
+  <section id="section-volume" class="view-section">
+    <div class="section-card">
+      <h2 class="section-title">Volume Summary</h2>
+      <p class="section-note">Issuers ranked by B3 secondary-market volume (all their tickers combined). Click an issuer to see its main issues.</p>
+
+      <div class="vs-controls">
+        <label for="vs-days">Window:</label>
+        <select id="vs-days">
+          <option value="5">Last 5 days</option>
+          <option value="7" selected>Last 7 days</option>
+          <option value="10">Last 10 days</option>
+        </select>
+        <label for="vs-asset">Asset:</label>
+        <select id="vs-asset">
+          <option value="all" selected>All</option>
+          <option value="debenture">Debentures</option>
+          <option value="cri/cra">CRI/CRA</option>
+        </select>
+        <label for="vs-filter">Filter:</label>
+        <input id="vs-filter" type="text" placeholder="Issuer name">
+      </div>
+
+      <div id="vs-msg" class="msg"></div>
+      <div id="vs-kpis" class="vs-kpis"></div>
+      <div class="vs-chart" id="vs-chart-box" style="display:none"><canvas id="vs-chart"></canvas></div>
+      <div class="table-scroll">
+        <table id="vs-table" class="vs-table">
+          <thead id="vs-head"></thead>
+          <tbody id="vs-body"></tbody>
+        </table>
+      </div>
+      <div id="vs-footer" class="weekly-note"></div>
     </div>
   </section>
 
@@ -1196,12 +1279,14 @@
 
     function showSection(sectionName) {
       const viewSectionName = sectionName === "cricra" ? "tracker" : sectionName;
-      ["tracker", "trades", "all-data", "cvm-filings"].forEach(name => {
+      ["tracker", "trades", "volume", "all-data", "cvm-filings"].forEach(name => {
         document.getElementById("section-" + name).classList.toggle("active", name === viewSectionName);
       });
-      ["tracker", "cricra", "trades", "all-data", "cvm-filings"].forEach(name => {
+      ["tracker", "cricra", "trades", "volume", "all-data", "cvm-filings"].forEach(name => {
         document.getElementById("menu-" + name).classList.toggle("active", name === sectionName);
       });
+
+      if (sectionName === "volume") loadVolumeSummary(false);
 
       if (sectionName === "tracker") currentAssetClass = "debenture";
       if (sectionName === "cricra") currentAssetClass = "cricra";
@@ -2048,6 +2133,7 @@
       msg.innerText = "Loading trades...";
 
       loadTradesSummary(url.replace("/trades?", "/trades-summary?"));
+      loadIssuerWeekly(issuer);
 
       const resp = await fetch(url);
       if (!resp.ok) {
@@ -2682,7 +2768,8 @@
       const panel = document.getElementById("td-panel");
       panel.classList.remove("open");
       panel.setAttribute("aria-hidden", "true");
-      document.body.classList.remove("td-lock");
+      const isPanel = document.getElementById("is-panel");
+      if (!isPanel || !isPanel.classList.contains("open")) document.body.classList.remove("td-lock");
       if (!fromHistory && location.hash.startsWith("#ticker=")) {
         history.pushState(null, "", location.pathname + location.search);
       }
@@ -2977,6 +3064,308 @@
     }
     window.addEventListener("popstate", tdFromHash);
     tdFromHash();
+
+    // ---------- Weekly issuer volume (B3 Trades) ----------
+    let tradesWeeklyChart = null;
+    let tradesWeeklyRequest = 0;
+
+    function fmtWeekLabel(iso) {
+      return formatDateDDMMMYY_EN(iso);
+    }
+
+    function weeklyBarChart(canvas, weeks, existing) {
+      if (existing) { try { existing.destroy(); } catch (e) {} }
+      const labels = weeks.map(w => fmtWeekLabel(w.week_start));
+      return new Chart(canvas.getContext("2d"), {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [{
+            label: "Volume (R$ mm)",
+            data: weeks.map(w => w.volume === null ? null : w.volume / 1e6),
+            backgroundColor: weeks.map(w => w.partial ? "rgba(36,91,255,.28)" : "rgba(36,91,255,.65)"),
+            borderRadius: 3,
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false, animation: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                title: items => {
+                  const w = weeks[items[0].dataIndex];
+                  return `${formatDateDDMMMYY_EN(w.week_start)} – ${formatDateDDMMMYY_EN(w.week_end)}`;
+                },
+                label: item => {
+                  const w = weeks[item.dataIndex];
+                  if (w.volume === null) return "No data for this week";
+                  return [`Volume: R$ ${formatNumberWithThousands(w.volume / 1e6, 2)} mm`,
+                          `Trades: ${formatNumberWithThousands(w.trades, 0)}`,
+                          `Tickers traded: ${w.tickers}`].concat(w.partial ? ["(partial week: data starts mid-week)"] : []);
+                }
+              }
+            }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: "#07124A", maxRotation: 0, autoSkip: true, maxTicksLimit: 13 } },
+            y: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm" } }
+          }
+        }
+      });
+    }
+
+    function weeklyNote(data) {
+      const weeks = data.weeks || [];
+      const covered = weeks.filter(w => w.volume !== null);
+      const total = covered.reduce((s, w) => s + (w.volume || 0), 0);
+      const parts = [`B3 confirmed trades (negócio a negócio), all tickers of the issuer combined · ${weeks.length ? formatDateDDMMMYY_EN(weeks[0].week_start) + " to " + formatDateDDMMMYY_EN(weeks[weeks.length - 1].week_end) : ""}`,
+                     `Total: R$ ${formatNumberWithThousands(total / 1e6, 2)} mm`];
+      if (covered.length < weeks.length && data.coverage_start) {
+        parts.push(`B3 history available from ${formatDateDDMMMYY_EN(data.coverage_start)} (older weeks are being backfilled)`);
+      }
+      return parts.join(" · ");
+    }
+
+    async function loadIssuerWeekly(issuer) {
+      const box = document.getElementById("trades-weekly");
+      const requestId = ++tradesWeeklyRequest;
+      if (!issuer) { box.style.display = "none"; return; }
+      let data = null;
+      try {
+        const resp = await fetch("/issuer-weekly-volume?issuer=" + encodeURIComponent(issuer));
+        if (resp.ok) data = await resp.json();
+      } catch (e) {}
+      if (requestId !== tradesWeeklyRequest) return;
+      if (!data || !data.available || !(data.weeks || []).length) { box.style.display = "none"; return; }
+      box.style.display = "block";
+      document.getElementById("trades-weekly-title").innerText = `Weekly volume — last 52 weeks · ${issuer}`;
+      document.getElementById("trades-weekly-note").innerText = weeklyNote(data);
+      tradesWeeklyChart = weeklyBarChart(document.getElementById("trades-weekly-chart"), data.weeks, tradesWeeklyChart);
+    }
+
+    // ---------- Volume Summary ----------
+    const vsState = { data: null, chart: null, request: 0, loadedKey: null };
+
+    function vsRateCell(rates, label) {
+      const v = (rates || {})[label];
+      return v === undefined || v === null ? "—" : tdPct(v, 2);
+    }
+
+    async function loadVolumeSummary(force) {
+      const days = document.getElementById("vs-days").value;
+      const asset = document.getElementById("vs-asset").value;
+      const key = days + "|" + asset;
+      if (!force && vsState.loadedKey === key && vsState.data) { renderVolumeSummary(); return; }
+      const requestId = ++vsState.request;
+      const msg = document.getElementById("vs-msg");
+      msg.innerText = "Loading volume summary...";
+      let data = null;
+      try {
+        const resp = await fetch(`/volume-summary?days=${encodeURIComponent(days)}&asset=${encodeURIComponent(asset)}`);
+        data = await resp.json();
+      } catch (e) {
+        data = { available: false, reason: e.message };
+      }
+      if (requestId !== vsState.request) return;
+      if (!data || !data.available) {
+        msg.innerText = "Volume summary unavailable" + (data && data.reason ? ": " + data.reason : ".");
+        document.getElementById("vs-body").innerHTML = "";
+        return;
+      }
+      msg.innerText = "";
+      vsState.data = data;
+      vsState.loadedKey = key;
+      renderVolumeSummary();
+    }
+
+    function renderVolumeSummary() {
+      const data = vsState.data;
+      if (!data) return;
+      const q = normalizeVsText(document.getElementById("vs-filter").value);
+      const allRows = data.rows || [];
+      const rows = q ? allRows.filter(r => normalizeVsText(r.issuer).includes(q)) : allRows;
+      const labels = (data.rate_labels || []).slice(0, 3);
+      const maxVol = allRows.length ? allRows[0].volume : 0;
+
+      const totalTrades = allRows.reduce((s, r) => s + (r.trades || 0), 0);
+      document.getElementById("vs-kpis").innerHTML = [
+        ["Window", `${tdDate(data.window_start)} – ${tdDate(data.window_end)}`],
+        ["Trading days", String((data.trading_days || []).length)],
+        ["Total volume", `R$ ${tdMillions(data.total_volume)} mm`],
+        ["Issuers traded", formatNumberWithThousands(allRows.length, 0)],
+        ["Trades", formatNumberWithThousands(totalTrades, 0)],
+      ].map(([k, v]) => `<div class="vs-kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+      document.getElementById("vs-head").innerHTML = `<tr>
+        <th>#</th><th>Issuer</th><th>Volume (R$ mm)</th><th>Vol. ex-intra (R$ mm)</th><th>Share</th>
+        <th>Trades</th><th>Tickers</th>${labels.map(l => `<th>Avg rate ${escapeHtml(l)}</th>`).join("")}
+        <th>% PU Par</th><th>Most traded</th></tr>`;
+
+      const rank = new Map(allRows.map((r, i) => [r.key, i + 1]));
+      document.getElementById("vs-body").innerHTML = rows.map(r => {
+        const width = maxVol ? Math.max(2, Math.round(60 * r.volume / maxVol)) : 0;
+        return `<tr class="vs-row" data-key="${escapeHtml(r.key)}" title="Open ${escapeHtml(r.issuer)}">
+          <td class="vs-rank">${rank.get(r.key)}</td>
+          <td class="left"><span class="vs-issuer">${escapeHtml(r.issuer)}</span></td>
+          <td class="num">${tdMillions(r.volume)}<span class="vs-bar" style="width:${width}px"></span></td>
+          <td class="num">${r.volume_ex_intra === null ? "—" : tdMillions(r.volume_ex_intra)}</td>
+          <td class="num">${tdPct(r.share_pct, 1)}</td>
+          <td class="num">${formatNumberWithThousands(r.trades, 0)}</td>
+          <td class="num">${r.tickers}</td>
+          ${labels.map(l => `<td class="num">${vsRateCell(r.rates, l)}</td>`).join("")}
+          <td class="num">${tdPct(r.pct_pu_par, 2)}</td>
+          <td>${r.top_ticker ? escapeHtml(r.top_ticker) : "—"}</td>
+        </tr>`;
+      }).join("") || `<tr><td colspan="${9 + labels.length}">No issuer matches the filter.</td></tr>`;
+
+      document.getElementById("vs-footer").innerText =
+        "Volume, average rate and % PU Par: B3 confirmed trades (negócio a negócio); average rates are volume-weighted per indexer " +
+        "(CDI+ = spread over DI, IPCA+ = real rate). Vol. ex-intra: B3 consolidated table (— when B3 did not classify the trades). " +
+        "% PU Par: PU / ANBIMA PU Par.";
+
+      const top = rows.slice(0, 15);
+      const box = document.getElementById("vs-chart-box");
+      if (vsState.chart) { try { vsState.chart.destroy(); } catch (e) {} vsState.chart = null; }
+      if (!top.length) { box.style.display = "none"; return; }
+      box.style.display = "block";
+      vsState.chart = new Chart(document.getElementById("vs-chart").getContext("2d"), {
+        type: "bar",
+        data: {
+          labels: top.map(r => r.issuer.length > 34 ? r.issuer.slice(0, 32) + "…" : r.issuer),
+          datasets: [
+            { label: "Volume (R$ mm)", data: top.map(r => r.volume / 1e6), backgroundColor: "rgba(36,91,255,.65)", borderRadius: 3 },
+            { label: "Vol. ex-intra (R$ mm)", data: top.map(r => r.volume_ex_intra === null ? null : r.volume_ex_intra / 1e6), backgroundColor: "rgba(229,72,77,.55)", borderRadius: 3 },
+          ]
+        },
+        options: {
+          indexAxis: "y", responsive: true, maintainAspectRatio: false, animation: false,
+          onClick: (evt, els) => { if (els.length) openIssuerPanel(top[els[0].index].key, top[els[0].index].issuer); },
+          plugins: { legend: { labels: { color: "#07124A" } } },
+          scales: {
+            x: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm" } },
+            y: { grid: { display: false }, ticks: { color: "#07124A", autoSkip: false } }
+          }
+        }
+      });
+    }
+
+    function normalizeVsText(s) {
+      return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+    }
+
+    document.getElementById("vs-days").addEventListener("change", () => loadVolumeSummary(false));
+    document.getElementById("vs-asset").addEventListener("change", () => loadVolumeSummary(false));
+    document.getElementById("vs-filter").addEventListener("input", () => renderVolumeSummary());
+    document.getElementById("vs-body").addEventListener("click", e => {
+      const tr = e.target.closest("tr.vs-row");
+      if (tr) openIssuerPanel(tr.dataset.key, tr.querySelector(".vs-issuer").innerText);
+    });
+
+    // ---------- Issuer panel (Volume Summary) ----------
+    const isState = { token: 0, chart: null };
+
+    function openIssuerPanel(key, name) {
+      const token = ++isState.token;
+      const days = document.getElementById("vs-days").value;
+      document.getElementById("is-title").textContent = name || "";
+      document.getElementById("is-sub").textContent = "";
+      document.getElementById("is-badges").innerHTML = "";
+      document.getElementById("is-kpis").innerHTML = "";
+      document.getElementById("is-body").innerHTML = `<div class="td-loading">Loading ${escapeHtml(name || "")}…</div>`;
+      if (isState.chart) { try { isState.chart.destroy(); } catch (e) {} isState.chart = null; }
+      document.getElementById("is-overlay").classList.add("open");
+      const panel = document.getElementById("is-panel");
+      panel.classList.add("open");
+      panel.setAttribute("aria-hidden", "false");
+      document.body.classList.add("td-lock");
+
+      fetch(`/volume-summary/issuer?key=${encodeURIComponent(key)}&days=${encodeURIComponent(days)}`)
+        .then(r => r.json())
+        .then(d => { if (token === isState.token) renderIssuerPanel(d, key); })
+        .catch(err => {
+          if (token !== isState.token) return;
+          document.getElementById("is-body").innerHTML = `<div class="td-error">Could not load: ${escapeHtml(err.message)}</div>`;
+        });
+    }
+
+    function closeIssuerPanel() {
+      isState.token++;
+      if (isState.chart) { try { isState.chart.destroy(); } catch (e) {} isState.chart = null; }
+      document.getElementById("is-overlay").classList.remove("open");
+      const panel = document.getElementById("is-panel");
+      panel.classList.remove("open");
+      panel.setAttribute("aria-hidden", "true");
+      if (!document.getElementById("td-panel").classList.contains("open")) document.body.classList.remove("td-lock");
+    }
+
+    function renderIssuerPanel(d, key) {
+      const body = document.getElementById("is-body");
+      if (!d || !d.available) {
+        body.innerHTML = `<div class="td-empty">${escapeHtml((d && d.reason) || "No data for this issuer.")}</div>`;
+        return;
+      }
+      document.getElementById("is-title").textContent = d.issuer;
+      const summaryRow = ((vsState.data || {}).rows || []).find(r => r.key === key) || {};
+      document.getElementById("is-sub").textContent = d.window_start ? `B3 trades ${tdDate(d.window_start)} – ${tdDate(d.window_end)}` : "";
+      const types = (summaryRow.asset_types || []).map(t => t === "cri/cra" ? "CRI/CRA" : "Debênture");
+      document.getElementById("is-badges").innerHTML = types.concat([`${d.rows.length} outstanding / traded tickers`])
+        .map(b => `<span class="td-badge">${escapeHtml(b)}</span>`).join("");
+      const t = d.total || {};
+      const rates = summaryRow.rates || {};
+      const kpis = [
+        ["Volume", t.volume ? `R$ ${tdMillions(t.volume)} mm` : "—"],
+        ["Vol. ex-intra", t.volume_ex_intra === null || t.volume_ex_intra === undefined ? "—" : `R$ ${tdMillions(t.volume_ex_intra)} mm`],
+        ["Trades", t.trades ? formatNumberWithThousands(t.trades, 0) : "—"],
+        ["% PU Par", tdPct(t.pct_pu_par, 2)],
+      ].concat(Object.keys(rates).slice(0, 2).map(l => [`Avg rate ${l}`, tdPct(rates[l], 2)]));
+      document.getElementById("is-kpis").innerHTML = kpis.map(([k, v]) =>
+        `<div class="td-kpi"><div class="k">${escapeHtml(k)}</div><div class="v">${v}</div></div>`).join("");
+
+      const traded = d.rows.filter(r => r.volume !== null);
+      const idle = d.rows.filter(r => r.volume === null);
+      const row = r => `<tr>
+          <td>${tickerLink(r.code, r.asset_type)}</td>
+          <td>${r.asset_type === "cri/cra" ? "CRI/CRA" : "DEB"}</td>
+          <td>${escapeHtml(r.index || "—")}</td>
+          <td>${tdDate(r.maturity)}</td>
+          <td class="num">${r.volume === null ? "—" : tdMillions(r.volume)}</td>
+          <td class="num">${tdPct(r.share_pct, 1)}</td>
+          <td class="num">${r.trades === null ? "—" : formatNumberWithThousands(r.trades, 0)}</td>
+          <td class="num">${tdPct(r.rate_avg, 2)}</td>
+          <td class="num">${tdPct(r.pct_pu_par, 2)}</td>
+          <td class="num">${tdPct(r.anbima_rate, 2)}</td>
+          <td class="num">${tdPct(r.anbima_pct_par, 2)}</td>
+        </tr>`;
+      const head = `<thead><tr><th>Ticker</th><th>Type</th><th>Index</th><th>Maturity</th><th>Volume (R$ mm)</th><th>Share</th>
+        <th>Trades</th><th>Avg rate (B3)</th><th>% PU Par (B3)</th><th>ANBIMA rate</th><th>ANBIMA % PU Par</th></tr></thead>`;
+      let html = "";
+      if (d.weekly && (d.weekly.weeks || []).length) {
+        html += `<h3>Weekly volume — last 52 weeks</h3><div class="td-note">${escapeHtml(weeklyNote(d.weekly))}</div>
+                 <div class="td-chart-box"><canvas id="is-weekly-chart"></canvas></div>`;
+      }
+      html += `<h3>Main issues — traded in the window</h3>`;
+      html += traded.length ? `<table class="td-table">${head}<tbody>${traded.map(row).join("")}</tbody></table>`
+                            : `<div class="td-empty">No trades in the window.</div>`;
+      if (idle.length) {
+        html += `<h3>Other outstanding issues (no trades in the window)</h3><table class="td-table">${head}<tbody>${idle.map(row).join("")}</tbody></table>`;
+      }
+      html += `<div class="td-note">Click a ticker to open its detail panel.</div>`;
+      body.innerHTML = html;
+      if (d.weekly && (d.weekly.weeks || []).length) {
+        isState.chart = weeklyBarChart(document.getElementById("is-weekly-chart"), d.weekly.weeks, null);
+      }
+    }
+
+    document.getElementById("is-close").addEventListener("click", closeIssuerPanel);
+    document.getElementById("is-overlay").addEventListener("click", closeIssuerPanel);
+    let tdOpenAtKeydown = false;
+    window.addEventListener("keydown", () => {
+      tdOpenAtKeydown = document.getElementById("td-panel").classList.contains("open");
+    }, true);  // capture: runs before the ticker panel's own Escape handler
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !tdOpenAtKeydown && document.getElementById("is-panel").classList.contains("open")) closeIssuerPanel();
+    });
 </script>
 </body>
 </html>

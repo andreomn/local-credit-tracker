@@ -295,7 +295,7 @@ def ticker_detail_route():
     try:
         index = trades_recent.load_trades_recent()
         if index is not None:
-            summary = trades_summary.build_summary(index, [code])
+            summary = trades_summary.build_summary(index, [code], include_trade_days=True)
     except Exception as e:
         print(f"ticker-detail: resumo indisponível para {code}: {e}")
 

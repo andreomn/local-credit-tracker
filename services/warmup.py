@@ -27,6 +27,7 @@ import time
 
 from . import app_service as legacy
 from . import trades_recent
+from . import volume
 
 WARMUP_MAX_SECONDS = int(os.environ.get("WARMUP_MAX_SECONDS", "150"))
 MAX_STALE_SECONDS = int(os.environ.get("CACHE_MAX_STALE_SECONDS", str(int(legacy.CACHE_SECONDS * 1.5))))
@@ -72,7 +73,9 @@ def load_all(force=False):
     ok &= _step("histórico ANBIMA", lambda: legacy.load_history(asset_class="debenture", force=force))
     ok &= _step("volumes", lambda: legacy.load_volume_map(force=force))
     ok &= _step("índice de trades B3", lambda: trades_recent.load_trades_recent(force=force))
+    _step("volume diário B3", lambda: volume.load_volume_daily(force=force))
     ok &= _build_derived(force)
+    _step("volume summary", lambda: volume.compute_volume_summary(7))
     print(f"[warmup] {'renovação' if force else 'aquecimento'} {'ok' if ok else 'com erros'} em {time.time() - t0:.1f}s")
     return ok
 

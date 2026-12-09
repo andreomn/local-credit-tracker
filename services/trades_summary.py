@@ -220,15 +220,34 @@ def _dedupe_by_identifier(rows, settlements):
     return out_r, out_s
 
 
-def build_summary(index, codes, pu_par=None, lookback_days=None):
+def _trade_dates(index):
+    """Every date with identified trades in the index (cached on the index dict)."""
+    cached = index.get("_trade_dates")
+    if cached is None:
+        found = set()
+        for entry in (index.get("codes") or {}).values():
+            for row in entry.get("rows") or []:
+                if row.get("date"):
+                    found.add(row["date"])
+        cached = index["_trade_dates"] = sorted(found)
+    return cached
+
+
+def build_summary(index, codes, pu_par=None, lookback_days=None, include_trade_days=False):
+    """
+    include_trade_days: also count days that have identified trades but no
+    consolidated file (e.g. B3 consolidated table unavailable that day); those
+    days use the trade-by-trade fallback (intragrupo split unknown).
+    """
     lookback_days = lookback_days or legacy.TRADES_LOOKBACK_DAYS
     cons_dates = sorted(index.get("consolidated_dates") or [])
-    if not cons_dates:
+    all_dates = sorted(set(cons_dates) | set(_trade_dates(index))) if include_trade_days else cons_dates
+    if not all_dates:
         return {"available": False}
 
-    end = cons_dates[-1]
+    end = all_dates[-1]
     start = (date_cls.fromisoformat(end) - timedelta(days=lookback_days - 1)).isoformat()
-    window_days = [d for d in cons_dates if start <= d <= end]
+    window_days = [d for d in all_dates if start <= d <= end]
     pu_par = pu_par or _pu_par_lookup()
 
     safe_codes = []
@@ -326,7 +345,7 @@ def trades_summary_route():
     try:
         t0 = time.time()
         codes = legacy.find_codes_for_issuer(issuer_query) if issuer_query else [code]
-        summary = build_summary(index, codes)
+        summary = build_summary(index, codes, include_trade_days=True)
         summary["codes"] = codes
         summary["issuer"] = issuer_query or None
         print(f"Resumo de trades para {issuer_query or code}: {len(codes)} ticker(s) em {time.time() - t0:.2f}s")

@@ -26,13 +26,16 @@ HIST = {
 }
 
 VD = {
+    "format": "volume-daily-v2",
     "generated_at": "2026-11-27T22:30:00-03:00",
     "dates": ["2025-12-01", "2026-11-20", "2026-11-27"],
+    "classified_dates": ["2025-12-01", "2026-11-27"],
+    # [date, vol_ex_intra, qty_ex_intra, trades_ex_intra, vol_trades]
     "codes": {
-        "HAPV19": [["2025-12-01", 100.0, 1, 1], ["2026-11-27", 2493299.86, 3566, 4]],
-        "HAPVA0": [["2026-11-20", 918676.0, 1366, 1], ["2026-11-27", 1914286.52, 2732, 2]],
-        "BCBF16": [["2026-11-27", 1453692.33, 4600, 1]],
-        "CRA9": [["2026-11-27", 5000.0, 5, 1]],
+        "HAPV19": [["2025-12-01", 100.0, 1, 1, 100.0], ["2026-11-27", 223727.1, 320, 2, 2493299.86]],
+        "HAPVA0": [["2026-11-20", None, None, None, 918676.0], ["2026-11-27", 0.0, 0, 0, 1914286.52]],
+        "BCBF16": [["2026-11-27", None, None, None, 1453692.33]],
+        "CRA9": [["2026-11-27", 5000.0, 5, 1, 5000.0]],
     },
     "names": {"HAPV19": ["HAPVIDA PARTICIPACOES E INVESTIMENTOS S.A.", "DEB"], "CRA9": ["ECO SEC", "CRA"]},
 }
@@ -60,9 +63,10 @@ class VolumeTestBase(unittest.TestCase):
 
 
 class WeeklyVolumeTest(VolumeTestBase):
-    def test_weekly_sums_all_issuer_tickers(self):
+    def test_weekly_is_ex_intra(self):
         d = self.client.get("/issuer-weekly-volume?issuer=Hapvida").get_json()
         self.assertTrue(d["available"])
+        self.assertEqual(d["basis"], "ex-intra")
         self.assertIn("HAPV19", d["codes"])
         self.assertIn("HAPVA0", d["codes"])
         self.assertNotIn("BCBF16", d["codes"])
@@ -70,42 +74,48 @@ class WeeklyVolumeTest(VolumeTestBase):
         self.assertEqual(len(weeks), 52)
         last = weeks[-1]
         self.assertEqual((last["week_start"], last["week_end"]), ("2026-11-23", "2026-11-27"))
-        self.assertAlmostEqual(last["volume"], 2493299.86 + 1914286.52)
-        self.assertEqual((last["trades"], last["tickers"]), (6, 2))
-        self.assertAlmostEqual(weeks[-2]["volume"], 918676.0)       # 16-20/11
+        self.assertAlmostEqual(last["volume"], 223727.1)          # HAPVA0 was all intragrupo
+        self.assertEqual((last["trades"], last["tickers"]), (2, 1))
+        self.assertEqual(weeks[-2]["volume"], 0.0)                 # 20/11 not classified by B3...
+        self.assertAlmostEqual(weeks[-2]["unclassified_volume"], 918676.0)   # ...reported, not counted
         self.assertEqual(d["coverage_start"], "2025-12-01")
-        self.assertEqual(weeks[0]["week_start"], "2025-12-01")
         self.assertAlmostEqual(weeks[0]["volume"], 100.0)
-        self.assertEqual(d["by_code"][0][0], "HAPVA0")   # 0.92 + 1.91 mm > 2.49 mm
+        self.assertEqual(d["by_code"], [["HAPV19", 223827.1]])
+
+    def test_old_format_is_not_used(self):
+        out = volume.weekly_series(["HAPV19"], dict(VD, format="volume-daily-v1"))
+        self.assertEqual(out["weeks"], [])
 
     def test_weeks_before_coverage_are_null(self):
-        vd = dict(VD, dates=["2026-11-20", "2026-11-27"])
-        out = volume.weekly_series(["HAPVA0"], vd)
+        vd = dict(VD, classified_dates=["2026-11-27"])
+        out = volume.weekly_series(["HAPV19"], vd)
         self.assertIsNone(out["weeks"][0]["volume"])
-        self.assertTrue(out["weeks"][-2]["partial"])            # 16-20/11 starts before the data
-        self.assertAlmostEqual(out["weeks"][-2]["volume"], 918676.0)
+        self.assertIsNone(out["weeks"][-2]["volume"])
+        self.assertTrue(out["weeks"][-1]["partial"])               # data starts on Friday 27/11
 
 
 class VolumeSummaryTest(VolumeTestBase):
-    def test_issuers_ranked_with_rates_by_indexer(self):
+    def test_issuers_ranked_by_ex_intra(self):
         d = self.client.get("/volume-summary?days=7").get_json()
         self.assertTrue(d["available"])
+        self.assertEqual(d["basis"], "ex-intra")
         self.assertEqual(d["window_end"], ts.DAY)
         names = [r["issuer"] for r in d["rows"]]
-        self.assertEqual(len(names), len(set(names)))           # one row per issuer
+        self.assertEqual(len(names), len(set(names)))
         hap = d["rows"][0]
         self.assertIn("Hapvida", hap["issuer"])
-        self.assertEqual(hap["tickers"], 3)                      # HAPV19, HAPV18, HAPVA0 merged
-        self.assertAlmostEqual(hap["volume"], 1570425.52 + 223727.1 + 699147.22 + 5282629.98 + 1914286.5, places=2)
-        self.assertAlmostEqual(hap["volume_ex_intra"], 223727.1 + 5282629.98, places=2)
+        self.assertAlmostEqual(hap["volume"], 223727.1 + 5282629.98, places=2)   # intragrupo excluded
+        self.assertEqual(hap["tickers"], 2)                      # HAPVA0 only had intragrupo trades
+        self.assertEqual(hap["trades"], 2 + 4)
         self.assertEqual(set(hap["rates"]), {"CDI+", "IPCA+"})
         self.assertAlmostEqual(hap["rates"]["IPCA+"], 14.919)
-        self.assertEqual(d["rate_labels"], ["CDI+", "IPCA+"])
-        brf = next(r for r in d["rows"] if r["issuer"].upper().startswith("BRF"))
-        self.assertAlmostEqual(brf["volume"], 1453692.33, places=2)
-        self.assertIsNone(brf["volume_ex_intra"])               # not in the consolidated table
+        self.assertTrue(11.46 < hap["rates"]["CDI+"] < 11.465)    # HAPV19 trades settled with the extragrupo group
+        self.assertEqual(hap["top_ticker"], "HAPV18")
+        # BRF (BCBF16) is not in the B3 consolidated table: excluded and reported
+        self.assertFalse(any(r["issuer"].upper().startswith("BRF") for r in d["rows"]))
+        self.assertAlmostEqual(d["unclassified_volume"], 1453692.33, places=2)
+        self.assertEqual(d["unclassified_days"], [ts.DAY])
         self.assertAlmostEqual(sum(r["share_pct"] for r in d["rows"]), 100.0)
-        self.assertNotIn("HAPV17", json.dumps(d))
 
     def test_asset_filter(self):
         d = self.client.get("/volume-summary?days=7&asset=cri/cra").get_json()
@@ -115,23 +125,13 @@ class VolumeSummaryTest(VolumeTestBase):
         key = self.client.get("/volume-summary?days=7").get_json()["rows"][0]["key"]
         d = self.client.get("/volume-summary/issuer?key=" + key).get_json()
         self.assertTrue(d["available"])
-        codes = [r["code"] for r in d["rows"]]
-        self.assertEqual(codes[0], "HAPV18")                     # largest volume first
-        self.assertNotIn("HAPV11", codes)                        # matured and not traded
-        hap18 = d["rows"][0]
-        self.assertEqual((hap18["index"], hap18["anbima_rate"]), ("IPCA+", 7.5))
+        rows = {r["code"]: r for r in d["rows"]}
+        self.assertEqual(d["rows"][0]["code"], "HAPV18")
+        self.assertNotIn("HAPV11", rows)                         # matured and not traded
+        self.assertIsNone(rows["HAPVA0"]["volume"])              # only intragrupo -> not traded ex-intra
+        self.assertEqual((rows["HAPV18"]["index"], rows["HAPV18"]["anbima_rate"]), ("IPCA+", 7.5))
+        self.assertAlmostEqual(d["total"]["volume"], 223727.1 + 5282629.98, places=2)
         self.assertEqual(len(d["weekly"]["weeks"]), 52)
-
-    def test_ex_intra_coverage(self):
-        d = self.client.get("/volume-summary?days=10").get_json()     # 10 days: includes HAPVA0 on 20/11
-        hap = d["rows"][0]
-        # 20/11 has trades but no consolidated file: ex-intra over the classified part only
-        self.assertAlmostEqual(hap["volume_ex_intra"], 223727.1 + 5282629.98, places=2)
-        self.assertLess(hap["ex_intra_coverage_pct"], 100.0)
-        self.assertGreater(hap["ex_intra_coverage_pct"], 90.0)
-        brf = next(r for r in d["rows"] if r["issuer"].upper().startswith("BRF"))
-        self.assertIsNone(brf["volume_ex_intra"])
-        self.assertEqual(brf["ex_intra_coverage_pct"], 0.0)
 
     def test_index_labels(self):
         self.assertEqual(volume.index_label("CDI"), "CDI+")

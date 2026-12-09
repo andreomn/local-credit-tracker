@@ -1090,7 +1090,7 @@
       <div id="trades-cache-progress-label" class="cache-progress-label"></div>
 
       <div id="trades-weekly" class="weekly-box" style="display:none">
-        <h3 id="trades-weekly-title">Weekly volume — last 52 weeks</h3>
+        <h3 id="trades-weekly-title">Weekly ex-intra volume — last 52 weeks</h3>
         <div id="trades-weekly-note" class="weekly-note"></div>
         <div class="weekly-chart"><canvas id="trades-weekly-chart"></canvas></div>
       </div>
@@ -1123,7 +1123,7 @@
   <section id="section-volume" class="view-section">
     <div class="section-card">
       <h2 class="section-title">Volume Summary</h2>
-      <p class="section-note">Issuers ranked by B3 secondary-market volume (all their tickers combined). Click an issuer to see its main issues.</p>
+      <p class="section-note">Issuers ranked by B3 secondary-market <b>ex-intra</b> volume (intragroup trades excluded; all their tickers combined). Click an issuer to see its main issues.</p>
 
       <div class="vs-controls">
         <label for="vs-days">Window:</label>
@@ -3081,7 +3081,7 @@
         data: {
           labels,
           datasets: [{
-            label: "Volume (R$ mm)",
+            label: "Volume ex-intra (R$ mm)",
             data: weeks.map(w => w.volume === null ? null : w.volume / 1e6),
             backgroundColor: weeks.map(w => w.partial ? "rgba(36,91,255,.28)" : "rgba(36,91,255,.65)"),
             borderRadius: 3,
@@ -3100,16 +3100,19 @@
                 label: item => {
                   const w = weeks[item.dataIndex];
                   if (w.volume === null) return "No data for this week";
-                  return [`Volume: R$ ${formatNumberWithThousands(w.volume / 1e6, 2)} mm`,
-                          `Trades: ${formatNumberWithThousands(w.trades, 0)}`,
-                          `Tickers traded: ${w.tickers}`].concat(w.partial ? ["(partial week: data starts mid-week)"] : []);
+                  const lines = [`Volume ex-intra: R$ ${formatNumberWithThousands(w.volume / 1e6, 2)} mm`,
+                          `Trades ex-intra: ${formatNumberWithThousands(w.trades, 0)}`,
+                          `Tickers traded: ${w.tickers}`];
+                  if (w.unclassified_volume) lines.push(`Not classified by B3 (excluded): R$ ${formatNumberWithThousands(w.unclassified_volume / 1e6, 2)} mm`);
+                  if (w.partial) lines.push("(partial week: data starts mid-week)");
+                  return lines;
                 }
               }
             }
           },
           scales: {
             x: { grid: { display: false }, ticks: { color: "#07124A", maxRotation: 0, autoSkip: true, maxTicksLimit: 13 } },
-            y: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm" } }
+            y: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm (ex-intra)" } }
           }
         }
       });
@@ -3119,10 +3122,12 @@
       const weeks = data.weeks || [];
       const covered = weeks.filter(w => w.volume !== null);
       const total = covered.reduce((s, w) => s + (w.volume || 0), 0);
-      const parts = [`B3 confirmed trades (negócio a negócio), all tickers of the issuer combined · ${weeks.length ? formatDateDDMMMYY_EN(weeks[0].week_start) + " to " + formatDateDDMMMYY_EN(weeks[weeks.length - 1].week_end) : ""}`,
-                     `Total: R$ ${formatNumberWithThousands(total / 1e6, 2)} mm`];
+      const unclassified = covered.reduce((s, w) => s + (w.unclassified_volume || 0), 0);
+      const parts = [`Ex-intra volume (intragroup trades excluded, B3 consolidated classification), all tickers of the issuer combined · ${weeks.length ? formatDateDDMMMYY_EN(weeks[0].week_start) + " to " + formatDateDDMMMYY_EN(weeks[weeks.length - 1].week_end) : ""}`,
+                     `Total ex-intra: R$ ${formatNumberWithThousands(total / 1e6, 2)} mm`];
+      if (unclassified > 0) parts.push(`Not classified by B3 and excluded: R$ ${formatNumberWithThousands(unclassified / 1e6, 2)} mm`);
       if (covered.length < weeks.length && data.coverage_start) {
-        parts.push(`B3 history available from ${formatDateDDMMMYY_EN(data.coverage_start)} (older weeks are being backfilled)`);
+        parts.push(`Classified B3 history available from ${formatDateDDMMMYY_EN(data.coverage_start)} (older weeks are being backfilled)`);
       }
       return parts.join(" · ");
     }
@@ -3139,21 +3144,13 @@
       if (requestId !== tradesWeeklyRequest) return;
       if (!data || !data.available || !(data.weeks || []).length) { box.style.display = "none"; return; }
       box.style.display = "block";
-      document.getElementById("trades-weekly-title").innerText = `Weekly volume — last 52 weeks · ${issuer}`;
+      document.getElementById("trades-weekly-title").innerText = `Weekly ex-intra volume — last 52 weeks · ${issuer}`;
       document.getElementById("trades-weekly-note").innerText = weeklyNote(data);
       tradesWeeklyChart = weeklyBarChart(document.getElementById("trades-weekly-chart"), data.weeks, tradesWeeklyChart);
     }
 
     // ---------- Volume Summary ----------
     const vsState = { data: null, chart: null, request: 0, loadedKey: null };
-
-    function vsExIntraCell(value, coverage) {
-      if (value === null || value === undefined) return "—";
-      if (coverage !== null && coverage !== undefined && coverage < 99.5) {
-        return `<span title="B3 classified ${formatNumberWithThousands(coverage, 0)}% of this volume as intra/extragrupo; ex-intra shown for that part only">${tdMillions(value)}*</span>`;
-      }
-      return tdMillions(value);
-    }
 
     function vsRateCell(rates, label) {
       const v = (rates || {})[label];
@@ -3200,15 +3197,15 @@
       document.getElementById("vs-kpis").innerHTML = [
         ["Window", `${tdDate(data.window_start)} – ${tdDate(data.window_end)}`],
         ["Trading days", String((data.trading_days || []).length)],
-        ["Total volume", `R$ ${tdMillions(data.total_volume)} mm`],
+        ["Total ex-intra volume", `R$ ${tdMillions(data.total_volume)} mm`],
         ["Issuers traded", formatNumberWithThousands(allRows.length, 0)],
-        ["Trades", formatNumberWithThousands(totalTrades, 0)],
+        ["Trades ex-intra", formatNumberWithThousands(totalTrades, 0)],
       ].map(([k, v]) => `<div class="vs-kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
       document.getElementById("vs-head").innerHTML = `<tr>
-        <th>#</th><th>Issuer</th><th>Volume (R$ mm)</th><th>Vol. ex-intra (R$ mm)</th><th>Share</th>
-        <th>Trades</th><th>Tickers</th>${labels.map(l => `<th>Avg rate ${escapeHtml(l)}</th>`).join("")}
-        <th>% PU Par</th><th>Most traded</th></tr>`;
+        <th>#</th><th>Issuer</th><th>Volume ex-intra (R$ mm)</th><th>Share</th>
+        <th>Trades ex-intra</th><th>Tickers</th>${labels.map(l => `<th>Avg rate ${escapeHtml(l)} (ex-intra)</th>`).join("")}
+        <th>% PU Par (ex-intra)</th><th>Most traded</th></tr>`;
 
       const rank = new Map(allRows.map((r, i) => [r.key, i + 1]));
       document.getElementById("vs-body").innerHTML = rows.map(r => {
@@ -3217,7 +3214,6 @@
           <td class="vs-rank">${rank.get(r.key)}</td>
           <td class="left"><span class="vs-issuer">${escapeHtml(r.issuer)}</span></td>
           <td class="num">${tdMillions(r.volume)}<span class="vs-bar" style="width:${width}px"></span></td>
-          <td class="num">${vsExIntraCell(r.volume_ex_intra, r.ex_intra_coverage_pct)}</td>
           <td class="num">${tdPct(r.share_pct, 1)}</td>
           <td class="num">${formatNumberWithThousands(r.trades, 0)}</td>
           <td class="num">${r.tickers}</td>
@@ -3225,13 +3221,16 @@
           <td class="num">${tdPct(r.pct_pu_par, 2)}</td>
           <td>${r.top_ticker ? escapeHtml(r.top_ticker) : "—"}</td>
         </tr>`;
-      }).join("") || `<tr><td colspan="${9 + labels.length}">No issuer matches the filter.</td></tr>`;
+      }).join("") || `<tr><td colspan="${8 + labels.length}">No issuer matches the filter.</td></tr>`;
 
+      const uncl = data.unclassified_volume || 0;
+      const unclDays = (data.unclassified_days || []).map(d => tdDate(d)).join(", ");
       document.getElementById("vs-footer").innerText =
-        "Volume, average rate and % PU Par: B3 confirmed trades (negócio a negócio); average rates are volume-weighted per indexer " +
-        "(CDI+ = spread over DI, IPCA+ = real rate, % DI = % of DI). Vol. ex-intra: B3 consolidated table; * = B3 classified only part of the " +
-        "volume as intra/extragrupo (e.g. days when the consolidated table came without these papers), ex-intra shown for that part. " +
-        "% PU Par: PU / ANBIMA PU Par.";
+        "All figures are ex-intra: only trades B3 classified as not intragroup (B3 consolidated table, \"Classificação do negócio\" ≠ INTRAGRUPO). " +
+        "Average rates are weighted by ex-intra volume per indexer (CDI+ = spread over DI, IPCA+ = real rate, % DI = % of DI). " +
+        "% PU Par: PU / ANBIMA PU Par." +
+        (uncl > 0 ? ` Not classified by B3 and therefore excluded: R$ ${tdMillions(uncl)} mm` +
+          (unclDays ? ` (days with trades but no classification for some tickers: ${unclDays})` : "") + "." : "");
 
       const top = rows.slice(0, 15);
       const box = document.getElementById("vs-chart-box");
@@ -3243,8 +3242,7 @@
         data: {
           labels: top.map(r => r.issuer.length > 34 ? r.issuer.slice(0, 32) + "…" : r.issuer),
           datasets: [
-            { label: "Volume (R$ mm)", data: top.map(r => r.volume / 1e6), backgroundColor: "rgba(36,91,255,.65)", borderRadius: 3 },
-            { label: "Vol. ex-intra (R$ mm)", data: top.map(r => r.volume_ex_intra === null ? null : r.volume_ex_intra / 1e6), backgroundColor: "rgba(229,72,77,.55)", borderRadius: 3 },
+            { label: "Volume ex-intra (R$ mm)", data: top.map(r => r.volume / 1e6), backgroundColor: "rgba(36,91,255,.65)", borderRadius: 3 },
           ]
         },
         options: {
@@ -3252,7 +3250,7 @@
           onClick: (evt, els) => { if (els.length) openIssuerPanel(top[els[0].index].key, top[els[0].index].issuer); },
           plugins: { legend: { labels: { color: "#07124A" } } },
           scales: {
-            x: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm" } },
+            x: { grid: { color: "#E6ECF7" }, ticks: { color: "#07124A" }, title: { display: true, text: "R$ mm (ex-intra)" } },
             y: { grid: { display: false }, ticks: { color: "#07124A", autoSkip: false } }
           }
         }
@@ -3316,18 +3314,17 @@
       }
       document.getElementById("is-title").textContent = d.issuer;
       const summaryRow = ((vsState.data || {}).rows || []).find(r => r.key === key) || {};
-      document.getElementById("is-sub").textContent = d.window_start ? `B3 trades ${tdDate(d.window_start)} – ${tdDate(d.window_end)}` : "";
+      document.getElementById("is-sub").textContent = d.window_start ? `B3 ex-intra trades ${tdDate(d.window_start)} – ${tdDate(d.window_end)}` : "";
       const types = (summaryRow.asset_types || []).map(t => t === "cri/cra" ? "CRI/CRA" : "Debênture");
       document.getElementById("is-badges").innerHTML = types.concat([`${d.rows.length} outstanding / traded tickers`])
         .map(b => `<span class="td-badge">${escapeHtml(b)}</span>`).join("");
       const t = d.total || {};
-      const rates = summaryRow.rates || {};
+      const rates = t.rates || summaryRow.rates || {};
       const kpis = [
-        ["Volume", t.volume ? `R$ ${tdMillions(t.volume)} mm` : "—"],
-        ["Vol. ex-intra", t.volume_ex_intra === null || t.volume_ex_intra === undefined ? "—" : `R$ ${vsExIntraCell(t.volume_ex_intra, t.ex_intra_coverage_pct)} mm`],
-        ["Trades", t.trades ? formatNumberWithThousands(t.trades, 0) : "—"],
-        ["% PU Par", tdPct(t.pct_pu_par, 2)],
-      ].concat(Object.keys(rates).slice(0, 2).map(l => [`Avg rate ${l}`, tdPct(rates[l], 2)]));
+        ["Volume ex-intra", t.volume ? `R$ ${tdMillions(t.volume)} mm` : "—"],
+        ["Trades ex-intra", t.trades ? formatNumberWithThousands(t.trades, 0) : "—"],
+        ["% PU Par (ex-intra)", tdPct(t.pct_pu_par, 2)],
+      ].concat(Object.keys(rates).slice(0, 3).map(l => [`Avg rate ${l}`, tdPct(rates[l], 2)]));
       document.getElementById("is-kpis").innerHTML = kpis.map(([k, v]) =>
         `<div class="td-kpi"><div class="k">${escapeHtml(k)}</div><div class="v">${v}</div></div>`).join("");
 
@@ -3340,27 +3337,30 @@
           <td>${tdDate(r.maturity)}</td>
           <td class="num">${r.volume === null ? "—" : tdMillions(r.volume)}</td>
           <td class="num">${tdPct(r.share_pct, 1)}</td>
-          <td class="num">${r.volume === null ? "—" : vsExIntraCell(r.volume_ex_intra, r.ex_intra_coverage_pct)}</td>
           <td class="num">${r.trades === null ? "—" : formatNumberWithThousands(r.trades, 0)}</td>
           <td class="num">${tdPct(r.rate_avg, 2)}</td>
           <td class="num">${tdPct(r.pct_pu_par, 2)}</td>
           <td class="num">${tdPct(r.anbima_rate, 2)}</td>
           <td class="num">${tdPct(r.anbima_pct_par, 2)}</td>
         </tr>`;
-      const head = `<thead><tr><th>Ticker</th><th>Type</th><th>Index</th><th>Maturity</th><th>Volume (R$ mm)</th><th>Share</th>
-        <th>Vol. ex-intra (R$ mm)</th><th>Trades</th><th>Avg rate (B3)</th><th>% PU Par (B3)</th><th>ANBIMA rate</th><th>ANBIMA % PU Par</th></tr></thead>`;
+      const head = `<thead><tr><th>Ticker</th><th>Type</th><th>Index</th><th>Maturity</th><th>Volume ex-intra (R$ mm)</th><th>Share</th>
+        <th>Trades ex-intra</th><th>Avg rate ex-intra (B3)</th><th>% PU Par ex-intra (B3)</th><th>ANBIMA rate</th><th>ANBIMA % PU Par</th></tr></thead>`;
       let html = "";
       if (d.weekly && (d.weekly.weeks || []).length) {
-        html += `<h3>Weekly volume — last 52 weeks</h3><div class="td-note">${escapeHtml(weeklyNote(d.weekly))}</div>
+        html += `<h3>Weekly ex-intra volume — last 52 weeks</h3><div class="td-note">${escapeHtml(weeklyNote(d.weekly))}</div>
                  <div class="td-chart-box"><canvas id="is-weekly-chart"></canvas></div>`;
       }
-      html += `<h3>Main issues — traded in the window</h3>`;
+      html += `<h3>Main issues — traded ex-intra in the window</h3>`;
       html += traded.length ? `<table class="td-table">${head}<tbody>${traded.map(row).join("")}</tbody></table>`
                             : `<div class="td-empty">No trades in the window.</div>`;
       if (idle.length) {
-        html += `<h3>Other outstanding issues (no trades in the window)</h3><table class="td-table">${head}<tbody>${idle.map(row).join("")}</tbody></table>`;
+        html += `<h3>Other outstanding issues (no ex-intra trades in the window)</h3><table class="td-table">${head}<tbody>${idle.map(row).join("")}</tbody></table>`;
       }
-      html += `<div class="td-note">Click a ticker to open its detail panel.</div>`;
+      const unclTotal = t.unclassified_volume || 0;
+      html += `<div class="td-note">All volumes, trades, rates and % PU Par exclude intragroup trades (B3 consolidated classification).` +
+        (unclTotal > 0 ? ` Not classified by B3 and excluded: R$ ${tdMillions(unclTotal)} mm` +
+          ((t.unclassified_days || []).length ? ` (${t.unclassified_days.map(x => tdDate(x)).join(", ")})` : "") + "." : "") +
+        ` Click a ticker to open its detail panel.</div>`;
       body.innerHTML = html;
       if (d.weekly && (d.weekly.weeks || []).length) {
         isState.chart = weeklyBarChart(document.getElementById("is-weekly-chart"), d.weekly.weeks, null);

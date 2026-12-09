@@ -156,12 +156,21 @@ def _monday(d):
 
 
 def weekly_series(codes, vd, weeks=WEEKS):
-    """52 weeks (Monday-Friday) ending on the week of the last day in volume-daily."""
-    dates = (vd or {}).get("dates") or []
-    if not dates:
+    """
+    52 weeks (Monday-Friday) of EX-INTRA volume, ending on the week of the last
+    day in volume-daily. Weeks before the first day B3 classified are null.
+    Volume B3 did not classify (no consolidated data for that ticker/day) is
+    not counted and is reported as "unclassified_volume".
+    """
+    if not vd or vd.get("format") != "volume-daily-v2":
+        return {"weeks": [], "coverage_start": None, "last_date": None, "by_code": [],
+                "reason": "Volume ex-intra ainda sendo calculado pelo job da B3."}
+    dates = vd.get("dates") or []
+    classified = vd.get("classified_dates") or []
+    if not dates or not classified:
         return {"weeks": [], "coverage_start": None, "last_date": None, "by_code": []}
     last = date_cls.fromisoformat(dates[-1])
-    coverage_start = dates[0]
+    coverage_start = classified[0]
     first_week = _monday(last) - timedelta(weeks=weeks - 1)
     buckets = []
     for i in range(weeks):
@@ -171,28 +180,34 @@ def weekly_series(codes, vd, weeks=WEEKS):
         buckets.append({
             "week_start": start.isoformat(), "week_end": end.isoformat(),
             "volume": 0.0 if covered else None, "trades": 0 if covered else None,
-            "tickers": 0 if covered else None, "partial": start.isoformat() < coverage_start <= end.isoformat(),
+            "tickers": 0 if covered else None, "unclassified_volume": 0.0 if covered else None,
+            "partial": start.isoformat() < coverage_start <= end.isoformat(),
             "_codes": set(),
         })
     by_code = {}
-    series = (vd or {}).get("codes") or {}
+    series = vd.get("codes") or {}
     for code in codes:
-        for day, vol, qty, n in series.get(code, []):
+        for day, vol_ex, qty_ex, n_ex, vol_trades in series.get(code, []):
             d = date_cls.fromisoformat(day)
             i = (_monday(d) - first_week).days // 7
-            if 0 <= i < weeks and buckets[i]["volume"] is not None:
-                b = buckets[i]
-                b["volume"] += vol or 0.0
-                b["trades"] += int(n or 0)
+            if not (0 <= i < weeks) or buckets[i]["volume"] is None:
+                continue
+            b = buckets[i]
+            if vol_ex is None:
+                b["unclassified_volume"] += vol_trades or 0.0
+                continue
+            b["volume"] += vol_ex
+            b["trades"] += int(n_ex or 0)
+            if vol_ex > 0:
                 b["_codes"].add(code)
-                by_code[code] = by_code.get(code, 0.0) + (vol or 0.0)
+                by_code[code] = by_code.get(code, 0.0) + vol_ex
     for b in buckets:
         if b["volume"] is not None:
             b["tickers"] = len(b["_codes"])
         del b["_codes"]
     top = sorted(by_code.items(), key=lambda kv: -kv[1])
     return {"weeks": buckets, "coverage_start": coverage_start, "last_date": dates[-1],
-            "by_code": [[c, v] for c, v in top]}
+            "by_code": [[c, v] for c, v in top], "basis": "ex-intra"}
 
 
 def codes_for_issuer_query(issuer_query, directory=None):
@@ -214,7 +229,7 @@ def issuer_weekly_route():
         return jsonify({"available": False, "reason": "volume-daily.json ainda não foi gerado pelo job da B3."})
     codes = codes_for_issuer_query(issuer) if issuer else [code]
     out = weekly_series(codes, vd)
-    out.update(available=True, issuer=issuer or None, codes=codes, generated_at=vd.get("generated_at"))
+    out.update(available=bool(out["weeks"]), issuer=issuer or None, codes=codes, generated_at=vd.get("generated_at"))
     return jsonify(out)
 
 
@@ -258,66 +273,64 @@ def compute_volume_summary(days=7):
     codes = [c for c in _window_codes(index, start) if c in directory]
     summary = trades_summary.build_summary(index, codes, lookback_days=days, include_trade_days=True)
 
-    # Ex-intra per ticker over the days B3 classified (consolidated table); days
-    # without classification count as unclassified volume (coverage < 100%).
-    classified = _classified_ex_intra(summary)
+    # Everything is EX-INTRA (B3 consolidated classification). Volume of
+    # tickers/days B3 did not classify is excluded and reported separately.
+    ex = ex_intra_by_code(summary)
 
     issuers = {}
-    for row in summary.get("period", {}).get("rows", []) if summary.get("available") else []:
-        if not row.get("has_trades") or not row.get("volume"):
-            continue
-        code = row["code"]
+    unclassified_total = 0.0
+    unclassified_days = set()
+    for code, c in ex.items():
         info = directory.get(code)
         if info is None:
             continue
+        unclassified_total += c["unclassified"]
+        unclassified_days |= c["unclassified_days"]
         key = info.issuer_key or f"code:{code}"
         it = issuers.get(key)
         if it is None:
             it = issuers[key] = {
-                "key": key, "issuer": (info.issuer if info else None) or code,
-                "asset_types": set(), "volume": 0.0, "volume_ex_intra": 0.0, "classified": 0.0,
-                "trades": 0, "tickers": [], "_par": [0.0, 0.0], "_rates": {},
+                "key": key, "issuer": info.issuer or code, "asset_types": set(),
+                "volume": 0.0, "trades": 0, "tickers": [], "unclassified": 0.0,
+                "_par": [0.0, 0.0], "_rates": {},
             }
-        vol = row["volume"] or 0.0
-        it["volume"] += vol
-        ex, cls_vol = classified.get(code, (0.0, 0.0))
-        it["volume_ex_intra"] += ex
-        it["classified"] += cls_vol
-        it["trades"] += row.get("trades") or 0
-        it["tickers"].append([code, vol])
-        if info and info.asset_type:
+        it["unclassified"] += c["unclassified"]
+        if c["vol"] <= 0:
+            continue
+        it["volume"] += c["vol"]
+        it["trades"] += c["trades"]
+        it["tickers"].append([code, c["vol"]])
+        if info.asset_type:
             it["asset_types"].add(info.asset_type)
-        if row.get("pct_pu_par") is not None:
-            it["_par"][0] += row["pct_pu_par"] * vol
-            it["_par"][1] += vol
-        if row.get("rate_avg") is not None:
-            label = index_label(info.index) if info and info.index else "Outros"
+        it["_par"][0] += c["par"][0]
+        it["_par"][1] += c["par"][1]
+        if c["rate"][1]:
+            label = index_label(info.index) if info.index else "Outros"
             acc = it["_rates"].setdefault(label, [0.0, 0.0])
-            acc[0] += row["rate_avg"] * vol
-            acc[1] += vol
+            acc[0] += c["rate"][0]
+            acc[1] += c["rate"][1]
 
     rows = []
     labels = {}
     total_vol = sum(it["volume"] for it in issuers.values())
     for it in issuers.values():
+        if it["volume"] <= 0:
+            continue
         it["tickers"].sort(key=lambda kv: -kv[1])
         for label, (_, den) in it["_rates"].items():
-            labels[label] = labels.get(label, 0.0) + den   # volume traded in each indexer
-        rates = {label: num / den for label, (num, den) in it.pop("_rates").items() if den}
-        par_num, par_den = it.pop("_par")
+            labels[label] = labels.get(label, 0.0) + den
         rows.append({
             "key": it["key"],
             "issuer": it["issuer"],
             "asset_types": sorted(it["asset_types"]),
             "volume": it["volume"],
-            "volume_ex_intra": it["volume_ex_intra"] if it["classified"] else None,
-            "ex_intra_coverage_pct": it["classified"] / it["volume"] * 100.0 if it["volume"] else None,
             "trades": it["trades"],
             "tickers": len(it["tickers"]),
-            "top_ticker": it["tickers"][0][0] if it["tickers"] else None,
-            "rates": rates,
-            "pct_pu_par": par_num / par_den if par_den else None,
+            "top_ticker": it["tickers"][0][0],
+            "rates": {label: num / den for label, (num, den) in it["_rates"].items() if den},
+            "pct_pu_par": _ratio(it["_par"]),
             "share_pct": it["volume"] / total_vol * 100.0 if total_vol else None,
+            "unclassified_volume": it["unclassified"],
         })
     rows.sort(key=lambda r: -r["volume"])
     result = {
@@ -326,8 +339,11 @@ def compute_volume_summary(days=7):
         "window_start": start,
         "window_end": end,
         "trading_days": summary.get("window_days") or [],
+        "basis": "ex-intra",
         "rate_labels": [l for l, _ in sorted(labels.items(), key=lambda kv: -kv[1])],
         "total_volume": total_vol,
+        "unclassified_volume": unclassified_total,
+        "unclassified_days": sorted(d for d in unclassified_days if d),
         "rows": rows,
         "elapsed_ms": int((time.time() - t0) * 1000),
         "generated_at": index.get("generated_at"),
@@ -339,16 +355,40 @@ def compute_volume_summary(days=7):
     return result
 
 
-def _classified_ex_intra(summary):
-    """code -> [ex-intra volume, classified volume] over the days B3 classified."""
+def ex_intra_by_code(summary):
+    """
+    Per ticker, over the days of the summary window, using only what B3
+    classified (consolidated table):
+      vol / trades / quantity  -> ex-intra (every group but INTRAGRUPO)
+      rate, par                -> volume-weighted ex-intra average rate / % PU Par
+      unclassified             -> volume of days B3 did not classify (excluded)
+    """
     out = {}
     for block in summary.get("daily", []) if summary.get("available") else []:
+        day = block.get("date")
         for r in block.get("rows", []):
-            c = out.setdefault(r["code"], [0.0, 0.0])
-            if r.get("volume_ex_intra") is not None:
-                c[0] += r["volume_ex_intra"]
-                c[1] += r.get("volume") or 0.0
+            if not r.get("has_trades"):
+                continue
+            c = out.setdefault(r["code"], {"vol": 0.0, "trades": 0, "rate": [0.0, 0.0], "par": [0.0, 0.0],
+                                           "unclassified": 0.0, "unclassified_days": set()})
+            ve = r.get("volume_ex_intra")
+            if ve is None:
+                c["unclassified"] += r.get("volume") or 0.0
+                c["unclassified_days"].add(day)
+                continue
+            c["vol"] += ve
+            c["trades"] += r.get("trades_ex_intra") or 0
+            if ve > 0 and r.get("rate_ex_intra") is not None:
+                c["rate"][0] += r["rate_ex_intra"] * ve
+                c["rate"][1] += ve
+            if ve > 0 and r.get("pct_pu_par_ex_intra") is not None:
+                c["par"][0] += r["pct_pu_par_ex_intra"] * ve
+                c["par"][1] += ve
     return out
+
+
+def _ratio(pair):
+    return pair[0] / pair[1] if pair[1] else None
 
 
 def _days_arg():
@@ -387,29 +427,38 @@ def issuer_panel_route():
     info0 = next((directory[c] for c in codes if c in directory), None)
     out = {"available": True, "key": key, "issuer": info0.issuer if info0 else codes[0], "days": days}
 
-    traded = {}
-    classified = {}
+    ex = {}
     if index is not None:
         summary = trades_summary.build_summary(index, codes, lookback_days=days, include_trade_days=True)
         if summary.get("available"):
             out["window_start"], out["window_end"] = summary["window_start"], summary["window_end"]
-            total = dict(summary["period"]["total"])
-            classified = _classified_ex_intra(summary)
-            ex = sum(v[0] for v in classified.values())
-            cls_vol = sum(v[1] for v in classified.values())
-            total["volume_ex_intra"] = ex if cls_vol else None
-            total["ex_intra_coverage_pct"] = cls_vol / total["volume"] * 100.0 if total.get("volume") else None
-            out["total"] = total
-            for row in summary["period"]["rows"]:
-                traded[row["code"]] = row
+            ex = ex_intra_by_code(summary)
+    total_vol = sum(c["vol"] for c in ex.values())
+    out["total"] = {
+        "volume": total_vol,
+        "trades": sum(c["trades"] for c in ex.values()),
+        "pct_pu_par": _ratio([sum(c["par"][0] for c in ex.values()), sum(c["par"][1] for c in ex.values())]),
+        "unclassified_volume": sum(c["unclassified"] for c in ex.values()),
+        "unclassified_days": sorted({d for c in ex.values() for d in c["unclassified_days"] if d}),
+    }
+    rates = {}
+    for code, c in ex.items():
+        info = directory.get(code)
+        if c["rate"][1]:
+            label = index_label(info.index) if info and info.index else "Outros"
+            acc = rates.setdefault(label, [0.0, 0.0])
+            acc[0] += c["rate"][0]
+            acc[1] += c["rate"][1]
+    out["total"]["rates"] = {l: n / d for l, (n, d) in sorted(rates.items(), key=lambda kv: -kv[1][1]) if d}
 
     today = date_cls.today().isoformat()
     rows = []
     for code in codes:
         info = directory.get(code)
-        row = traded.get(code) or {}
+        c = ex.get(code)
+        traded = bool(c and c["vol"] > 0)
         maturity = _iso(info.maturity) if info else None
-        if not row.get("has_trades") and maturity and maturity < today:
+        if not traded and not (c and c["unclassified"]) and maturity and maturity < today:
             continue  # matured and not traded: not a "principal emissão"
         rows.append({
             "code": code,
@@ -419,15 +468,12 @@ def issuer_panel_route():
             "anbima_rate": info.last_rate if info else None,
             "anbima_pct_par": info.last_pct_par if info else None,
             "anbima_date": info.last_date if info else None,
-            "volume": row.get("volume") if row.get("has_trades") else None,
-            "volume_ex_intra": (classified.get(code, [0, 0])[0] if classified.get(code, [0, 0])[1] else None)
-            if row.get("has_trades") else None,
-            "ex_intra_coverage_pct": (classified.get(code, [0, 0])[1] / row["volume"] * 100.0)
-            if row.get("has_trades") and row.get("volume") else None,
-            "trades": row.get("trades") if row.get("has_trades") else None,
-            "rate_avg": row.get("rate_avg") if row.get("has_trades") else None,
-            "pct_pu_par": row.get("pct_pu_par") if row.get("has_trades") else None,
-            "share_pct": row.get("share_pct") if row.get("has_trades") else None,
+            "volume": c["vol"] if traded else None,
+            "trades": c["trades"] if traded else None,
+            "rate_avg": _ratio(c["rate"]) if traded else None,
+            "pct_pu_par": _ratio(c["par"]) if traded else None,
+            "share_pct": c["vol"] / total_vol * 100.0 if traded and total_vol else None,
+            "unclassified_volume": c["unclassified"] if c else None,
         })
     rows.sort(key=lambda r: (r["volume"] is None, -(r["volume"] or 0), r["maturity"] or "9999", r["code"]))
     out["rows"] = rows

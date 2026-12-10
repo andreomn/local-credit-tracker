@@ -135,28 +135,46 @@ class BackfillPipelineTest(unittest.TestCase):
 
 
 class EnsureConsolidatedTest(unittest.TestCase):
-    def test_empty_marker_and_backfill_cap(self):
-        saved = {}
-        fetched = []
+    def run_ensure(self, existing, saved_info, data, recent, weeks=2, cap=2):
+        saved, fetched = {}, []
         names = ["_existing_consolidated_dates", "fetch_consolidated_rows", "_save_consolidated",
-                 "get_recent_business_dates", "CONSOLIDATED_HISTORY_WEEKS", "CONSOLIDATED_BACKFILL_MAX_PER_RUN"]
+                 "_saved_consolidated_info", "get_recent_business_dates",
+                 "CONSOLIDATED_HISTORY_WEEKS", "CONSOLIDATED_BACKFILL_MAX_PER_RUN"]
         orig = {n: getattr(job, n) for n in names}
         try:
-            job._existing_consolidated_dates = lambda client: {"2026-12-08", "2026-12-03"}
-            job.get_recent_business_dates = lambda end, count: ["2026-12-09", "2026-12-08", "2026-12-07", "2026-12-04"]
-            data = {"2026-12-09": [], "2026-12-07": [["X", "DEB", None, 1, 1, 1, 1, 1, 1, 10.0, "-", None]],
-                    "2026-12-04": [], "2026-12-02": [["Y", "DEB", None, 1, 1, 1, 1, 1, 1, 5.0, "-", None]],
-                    "2026-12-01": [["Z", "DEB", None, 1, 1, 1, 1, 1, 1, 5.0, "-", None]]}
+            job._existing_consolidated_dates = lambda client: set(existing)
+            job._saved_consolidated_info = lambda client, d: saved_info.get(d, (0, False))
+            job.get_recent_business_dates = lambda end, count: recent
             job.fetch_consolidated_rows = lambda session, d: (fetched.append(d) or data.get(d, []))
             job._save_consolidated = lambda client, d, rows, empty=False: saved.__setitem__(d, (len(rows), empty))
-            job.CONSOLIDATED_HISTORY_WEEKS = 2
-            job.CONSOLIDATED_BACKFILL_MAX_PER_RUN = 2
+            job.CONSOLIDATED_HISTORY_WEEKS = weeks
+            job.CONSOLIDATED_BACKFILL_MAX_PER_RUN = cap
             job.ensure_consolidated_in_bucket(None, None, "2026-12-09")
         finally:
             for n, v in orig.items():
                 setattr(job, n, v)
+        return saved, fetched
+
+    def test_refresh_markers_and_backfill(self):
+        row = ["X", "DEB", None, 1, 1, 1, 1, 1, 1, 10.0, "-", None]
+        saved, fetched = self.run_ensure(
+            existing={"2026-12-08", "2026-12-07", "2026-12-03", "2026-11-10"},
+            saved_info={"2026-12-08": (1, False), "2026-12-07": (3, False), "2026-12-03": (0, True),
+                        "2026-11-10": (0, True)},
+            data={"2026-12-09": [], "2026-12-08": [row, row], "2026-12-07": [row],
+                  "2026-12-04": [], "2026-12-03": [row] * 4, "2026-12-02": [row], "2026-12-01": [row]},
+            recent=["2026-12-09", "2026-12-08", "2026-12-07", "2026-12-04"],
+        )
         self.assertNotIn("2026-12-09", saved)                  # today, empty: retried next run
-        self.assertEqual(saved["2026-12-04"], (0, True))      # 5 days old, empty: marker
-        self.assertEqual(saved["2026-12-07"], (1, False))
-        self.assertNotIn("2026-12-08", fetched)                # exists and is not the most recent
-        self.assertEqual(fetched[-2:], ["2026-12-02", "2026-12-01"])   # backfill: newest first, capped at 2
+        self.assertEqual(saved["2026-12-08"], (2, False))     # refreshed: 1 -> 2 rows
+        self.assertNotIn("2026-12-07", saved)                  # refreshed but B3 now has fewer: kept
+        self.assertEqual(saved["2026-12-04"], (0, True))      # missing, 5 days old, empty: marker
+        self.assertEqual(saved["2026-12-03"], (4, False))     # empty marker retried, B3 republished
+        self.assertNotIn("2026-11-10", fetched)                # marker older than 20 days: not retried
+        self.assertEqual(fetched[-2:], ["2026-12-02", "2026-12-01"])   # backfill newest first, capped
+
+    def test_empty_response_keeps_saved_rows(self):
+        saved, _ = self.run_ensure(
+            existing={"2026-12-08"}, saved_info={"2026-12-08": (5, False)},
+            data={}, recent=["2026-12-09", "2026-12-08"], cap=0)
+        self.assertNotIn("2026-12-08", saved)

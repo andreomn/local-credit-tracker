@@ -78,6 +78,12 @@ BACKFILL_MAX_DAYS_PER_RUN = int(os.environ.get("BACKFILL_MAX_DAYS_PER_RUN", "30"
 CONSOLIDATED_HISTORY_WEEKS = int(os.environ.get("CONSOLIDATED_HISTORY_WEEKS", "53"))
 CONSOLIDATED_BACKFILL_MAX_PER_RUN = int(os.environ.get("CONSOLIDATED_BACKFILL_MAX_PER_RUN", "40"))
 CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS = int(os.environ.get("CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS", "3"))
+# Recent consolidated days are fetched again on every run (the table can be
+# completed after the job ran) and replaced when B3 now returns more rows.
+CONSOLIDATED_REFRESH_DAYS = int(os.environ.get("CONSOLIDATED_REFRESH_DAYS", "3"))
+# Days stored as empty markers are retried while younger than this (B3 may
+# republish them).
+CONSOLIDATED_EMPTY_RETRY_DAYS = int(os.environ.get("CONSOLIDATED_EMPTY_RETRY_DAYS", "20"))
 
 CONSOLIDATED_INSTRUMENTS = {
     "DEB", "CRI", "CRA", "CRI PÚBLICO", "CRA PÚBLICO", "NC",
@@ -423,6 +429,16 @@ def _existing_consolidated_dates(client: storage.Client) -> set[str]:
     return out
 
 
+def _saved_consolidated_info(client: storage.Client, target_date: str) -> tuple[int, bool]:
+    """(number of rows, is_empty_marker) of a saved consolidated file; (0, False) if unreadable."""
+    try:
+        data = json.loads(client.bucket(GCS_BUCKET_NAME).blob(consolidated_blob_name(target_date))
+                          .download_as_bytes().decode("utf-8"))
+        return len(data.get("rows") or []), bool(data.get("empty"))
+    except Exception:
+        return 0, False
+
+
 def consolidated_backfill_dates(requested_date: str, existing: set[str], skip: set[str]) -> list[str]:
     """Business days of the last CONSOLIDATED_HISTORY_WEEKS weeks without a file (newest first)."""
     end = date_cls.fromisoformat(requested_date)
@@ -453,14 +469,20 @@ def ensure_consolidated_in_bucket(
     recent = get_recent_business_dates(requested_date, CONSOLIDATED_BUSINESS_DAYS)
     today = date_cls.fromisoformat(requested_date)
 
-    def fetch_and_save(target_date: str) -> bool:
+    def fetch_and_save(target_date: str, saved_rows: int | None = None) -> bool:
         try:
             t0 = time.time()
             rows = fetch_consolidated_rows(session, target_date)
         except Exception as e:
             log(f"WARNING: could not download {CONSOLIDATED_TABLE} for {target_date}: {e}")
             return False
+        if saved_rows is not None and rows and len(rows) <= saved_rows:
+            log(f"{CONSOLIDATED_TABLE} {target_date}: unchanged ({len(rows)} rows, {saved_rows} saved)")
+            return True
         if not rows:
+            if saved_rows:
+                log(f"{CONSOLIDATED_TABLE} {target_date}: B3 returned no rows; keeping the {saved_rows} saved")
+                return True
             age = (today - date_cls.fromisoformat(target_date)).days
             if age >= CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS:
                 _save_consolidated(client, target_date, [], empty=True)
@@ -469,13 +491,26 @@ def ensure_consolidated_in_bucket(
                 log(f"{CONSOLIDATED_TABLE}: no rows for {target_date}; not saved (will retry)")
             return True
         _save_consolidated(client, target_date, rows)
-        log(f"{CONSOLIDATED_TABLE} {target_date} saved ({len(rows)} rows) in {time.time() - t0:.1f}s")
+        log(f"{CONSOLIDATED_TABLE} {target_date} saved ({len(rows)} rows"
+            f"{'' if saved_rows is None else f', was {saved_rows}'}) in {time.time() - t0:.1f}s")
         return True
 
     for i, target_date in enumerate(recent):
-        if i > 0 and target_date in existing:
+        if target_date not in existing:
+            fetch_and_save(target_date)
+        elif i < CONSOLIDATED_REFRESH_DAYS:
+            saved_rows, _ = _saved_consolidated_info(client, target_date)
+            fetch_and_save(target_date, saved_rows=saved_rows)
+
+    # Retry recent days B3 published without these papers (empty markers).
+    retry_since = (today - timedelta(days=CONSOLIDATED_EMPTY_RETRY_DAYS)).isoformat()
+    for target_date in sorted(existing, reverse=True):
+        if target_date < retry_since or target_date in recent[:CONSOLIDATED_REFRESH_DAYS]:
             continue
-        fetch_and_save(target_date)
+        saved_rows, empty = _saved_consolidated_info(client, target_date)
+        if empty:
+            log(f"{CONSOLIDATED_TABLE} {target_date}: empty marker, checking B3 again")
+            fetch_and_save(target_date, saved_rows=0)
 
     if CONSOLIDATED_BACKFILL_MAX_PER_RUN > 0:
         todo = consolidated_backfill_dates(requested_date, existing, skip=set(recent))

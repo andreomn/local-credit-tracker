@@ -75,6 +75,17 @@ BACKFILL_MAX_DAYS_PER_RUN = int(os.environ.get("BACKFILL_MAX_DAYS_PER_RUN", "30"
 # at most CONSOLIDATED_BACKFILL_MAX_PER_RUN days per run. A day B3 published
 # without these papers (e.g. 2026-12-04) is stored as an empty marker once it
 # is older than CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS, so it is not retried forever.
+# Backfills (older consolidated days, older trade days) stop once the job has
+# run for BACKFILL_TIME_BUDGET_SECONDS, so the files the site reads are always
+# rebuilt within the Cloud Run task timeout; the rest continues next run.
+JOB_STARTED_AT = time.time()
+BACKFILL_TIME_BUDGET_SECONDS = int(os.environ.get("BACKFILL_TIME_BUDGET_SECONDS", "1500"))
+
+
+def backfill_time_left() -> bool:
+    return time.time() - JOB_STARTED_AT < BACKFILL_TIME_BUDGET_SECONDS
+
+
 CONSOLIDATED_HISTORY_WEEKS = int(os.environ.get("CONSOLIDATED_HISTORY_WEEKS", "53"))
 CONSOLIDATED_BACKFILL_MAX_PER_RUN = int(os.environ.get("CONSOLIDATED_BACKFILL_MAX_PER_RUN", "40"))
 CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS = int(os.environ.get("CONSOLIDATED_EMPTY_MARKER_AFTER_DAYS", "3"))
@@ -517,6 +528,9 @@ def ensure_consolidated_in_bucket(
         log(f"{CONSOLIDATED_TABLE} backfill: {len(todo)} day(s) missing in the last "
             f"{CONSOLIDATED_HISTORY_WEEKS} weeks; doing at most {CONSOLIDATED_BACKFILL_MAX_PER_RUN} now")
         for target_date in todo[:CONSOLIDATED_BACKFILL_MAX_PER_RUN]:
+            if not backfill_time_left():
+                log(f"{CONSOLIDATED_TABLE} backfill: time budget reached; continuing next run")
+                break
             fetch_and_save(target_date)
 
 
@@ -1486,6 +1500,9 @@ def backfill_volume_history(client: storage.Client, session: requests.Session, r
         f"doing at most {BACKFILL_MAX_DAYS_PER_RUN} now")
     done = 0
     for target_date in todo[:BACKFILL_MAX_DAYS_PER_RUN]:
+        if not backfill_time_left():
+            log("Volume backfill: time budget reached; continuing next run")
+            break
         t0 = time.time()
         try:
             if not date_has_rows(session, target_date):

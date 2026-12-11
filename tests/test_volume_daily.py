@@ -178,3 +178,27 @@ class EnsureConsolidatedTest(unittest.TestCase):
             existing={"2026-12-08"}, saved_info={"2026-12-08": (5, False)},
             data={}, recent=["2026-12-09", "2026-12-08"], cap=0)
         self.assertNotIn("2026-12-08", saved)
+
+
+class BackfillBudgetTest(unittest.TestCase):
+    def test_backfills_stop_when_budget_is_spent(self):
+        import time as _t
+        fetched = []
+        names = ["_existing_consolidated_dates", "fetch_consolidated_rows", "_save_consolidated",
+                 "_saved_consolidated_info", "get_recent_business_dates", "JOB_STARTED_AT",
+                 "BACKFILL_TIME_BUDGET_SECONDS", "CONSOLIDATED_HISTORY_WEEKS"]
+        orig = {n: getattr(job, n) for n in names}
+        try:
+            job._existing_consolidated_dates = lambda client: set()
+            job._saved_consolidated_info = lambda client, d: (0, False)
+            job.get_recent_business_dates = lambda end, count: ["2026-12-09"]
+            job.fetch_consolidated_rows = lambda session, d: (fetched.append(d) or [["X", "DEB", None, 1, 1, 1, 1, 1, 1, 1.0, "-", None]])
+            job._save_consolidated = lambda client, d, rows, empty=False: None
+            job.CONSOLIDATED_HISTORY_WEEKS = 4
+            job.BACKFILL_TIME_BUDGET_SECONDS = 10
+            job.JOB_STARTED_AT = _t.time() - 60          # budget already spent
+            job.ensure_consolidated_in_bucket(None, None, "2026-12-09")
+        finally:
+            for n, v in orig.items():
+                setattr(job, n, v)
+        self.assertEqual(fetched, ["2026-12-09"])        # recent day still done, backfill skipped

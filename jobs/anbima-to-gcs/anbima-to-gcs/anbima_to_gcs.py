@@ -6,6 +6,7 @@ import tempfile
 import csv
 import io
 import re
+import time
 
 import requests
 from google.cloud import storage
@@ -536,8 +537,29 @@ def upload_cricra_excel_para_bucket(nome_arquivo: str, conteudo: bytes):
     print("Upload do Excel CRI/CRA concluído.")
 
 
+CRICRA_MAX_TENTATIVAS = int(os.environ.get("CRICRA_MAX_TENTATIVAS", "3"))
+CRICRA_BLOCKED_HOSTS_RE = (
+    r"(clarity\.ms|google-analytics\.com|analytics\.google\.com|googletagmanager\.com|"
+    r"doubleclick\.net|googleadservices\.com|ads\.linkedin\.com|zdassets\.com|ipmeta\.io)"
+)
+
+
 def baixar_cricra_csv_converter_excel_para_bucket():
     print("Iniciando download do CSV de CRI/CRA da ANBIMA Data...")
+    ultimo_erro = None
+    for tentativa in range(1, CRICRA_MAX_TENTATIVAS + 1):
+        try:
+            _baixar_cricra_uma_tentativa()
+            return
+        except Exception as e:
+            ultimo_erro = e
+            print(f"Tentativa {tentativa}/{CRICRA_MAX_TENTATIVAS} de CRI/CRA falhou: {e}")
+            if tentativa < CRICRA_MAX_TENTATIVAS:
+                time.sleep(15 * tentativa)
+    raise RuntimeError(f"CRI/CRA falhou após {CRICRA_MAX_TENTATIVAS} tentativas: {ultimo_erro}")
+
+
+def _baixar_cricra_uma_tentativa():
 
     try:
         from playwright.sync_api import sync_playwright
@@ -555,11 +577,22 @@ def baixar_cricra_csv_converter_excel_para_bucket():
         )
 
         page = browser.new_page(accept_downloads=True)
+        try:
+            page.route(re.compile(CRICRA_BLOCKED_HOSTS_RE), lambda route: route.abort())
+        except Exception as e:
+            print(f"Não consegui bloquear analytics (seguindo assim mesmo): {e}")
 
         try:
             print(f"Abrindo página CRI/CRA: {CRICRA_URL}")
 
-            page.goto(CRICRA_URL, wait_until="networkidle", timeout=120_000)
+            # A página tem analytics (Clarity, GA, LinkedIn) que fazem requisições
+            # o tempo todo, então "networkidle" nunca acontece e o goto estourava
+            # o timeout de 120s. Esperamos só o DOM e depois o link CSV aparecer.
+            page.goto(CRICRA_URL, wait_until="domcontentloaded", timeout=90_000)
+            try:
+                page.get_by_text("CSV", exact=True).first.wait_for(state="visible", timeout=60_000)
+            except Exception as e:
+                print(f"Link CSV ainda não visível após 60s: {e}")
 
             for texto_botao in ["Aceitar", "Aceito", "Entendi", "Fechar", "OK"]:
                 try:
